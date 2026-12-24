@@ -432,6 +432,13 @@ function connectWebSocket() {
           updateMainSubHUD();
         }
       }
+      else if (msg.type === 'STAGE_VIDEO_ENDED') {
+        const cid = stagePlayIds.get(msg.playId);
+        if (cid) {
+          stagePlayIds.delete(msg.playId);
+          onMediaCueEnded(cid);
+        }
+      }
       else if (msg.type === 'STAGE_MEDIA_ERROR') {
         let name = msg.src || '';
         try { name = decodeURIComponent(name).replace(/^\/media\//, ''); } catch (e) {}
@@ -749,7 +756,7 @@ function buildCueList(preserveSelection = true) {
 
     let continueSymbol = '-';
     if (cue.continueMode === 1) continueSymbol = '⏩ 自動';
-    else if (cue.continueMode === 2) continueSymbol = '⏭️ 接續';
+    else if (cue.continueMode === 2) continueSymbol = cue.duration > 0 ? '⏭️ 接續' : '⏭️ 播完接';
 
     const hasChildren = cue.children && cue.children.length > 0;
     const arrowIcon = hasChildren ? (cue._collapsed ? '▶' : '▼') : '•';
@@ -822,6 +829,7 @@ function buildCueList(preserveSelection = true) {
   }
 
   topItems.forEach(c => traverse(c, 0, root.children[0] && root.children[0]._isMainWrapper ? root.children[0] : root));
+  updateChainTotal();
 
   // Restore selection
   if (preserveSelection && prevSelectedCueId) {
@@ -838,6 +846,103 @@ function buildCueList(preserveSelection = true) {
     standbyIndex = 0;
     updateInspector();
   }
+}
+
+// =============================================================================
+// 連播總長：讀每支影片/聲音的實際長度 (不用填秒數)，顯示在上方，以及「播完接」各列的長度欄
+// =============================================================================
+const mediaLengthCache = new Map(); // url -> 秒數
+let chainTotalSeq = 0;
+
+function measureMediaLength(url) {
+  if (mediaLengthCache.has(url)) return Promise.resolve(mediaLengthCache.get(url));
+  return new Promise(resolve => {
+    const el = document.createElement('video');
+    el.preload = 'metadata';
+    el.muted = true;
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { el.removeAttribute('src'); el.load(); } catch (e) {}
+      if (v !== null) mediaLengthCache.set(url, v);
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), 15000);
+    el.addEventListener('loadedmetadata', () => finish(Number.isFinite(el.duration) ? el.duration : null), { once: true });
+    el.addEventListener('error', () => finish(null), { once: true });
+    el.src = url;
+  });
+}
+
+async function getCuePlayLength(driver) {
+  const full = await measureMediaLength(getMediaUrl(driver.fileTarget));
+  if (full === null) return null;
+  const edit = CueClip.getClipEdit(driver);
+  const start = edit && edit.trimStart > 0 ? edit.trimStart : 0;
+  const end = edit && edit.trimEnd > 0 ? Math.min(edit.trimEnd, full) : full;
+  return Math.max(0, end - start);
+}
+
+function formatLength(sec) {
+  const t = Math.round(sec);
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+// 找出最長的一串「播完接」：頭一個 cue 播完後，後面一路自動接到最後一個
+function findFollowChain() {
+  const top = flatCueList.filter(c => c._depth === 0);
+  let best = null;
+  for (let i = 0; i < top.length; i++) {
+    if (!isFollowOnEnd(top[i]) || (i > 0 && isFollowOnEnd(top[i - 1]))) continue;
+    let j = i;
+    while (j < top.length - 1 && isFollowOnEnd(top[j])) j++;
+    const chain = top.slice(i, j + 1);
+    if (chain.length >= 2 && (!best || chain.length > best.length)) best = chain;
+  }
+  return best;
+}
+
+async function updateChainTotal() {
+  const seq = ++chainTotalSeq;
+  let pill = document.getElementById('chain-total-pill');
+  const chain = findFollowChain();
+  if (!chain) { if (pill) pill.style.display = 'none'; return; }
+  if (!pill) {
+    const host = document.querySelector('.status-info');
+    if (!host) return;
+    pill = document.createElement('div');
+    pill.id = 'chain-total-pill';
+    pill.className = 'status-pill';
+    host.insertBefore(pill, host.firstChild);
+  }
+  const first = chain[1], last = chain[chain.length - 1];
+  const label = `#${first.number || ''}–#${last.number || ''}`;
+  pill.style.display = '';
+  pill.textContent = `⏱ 連播 ${label} 計算中…`;
+
+  const lengths = await Promise.all(chain.map(c => {
+    const d = getFollowDriver(c);
+    return d ? getCuePlayLength(d) : Promise.resolve(null);
+  }));
+  if (seq !== chainTotalSeq) return;
+
+  const lines = [];
+  let total = 0, missing = 0;
+  chain.forEach((c, i) => {
+    const len = lengths[i];
+    const row = c._rowEl;
+    const times = row ? row.querySelectorAll('.cue-time') : [];
+    if (times.length >= 2 && !(c.duration > 0)) times[1].textContent = len === null ? '?' : formatLength(len);
+    if (i === 0) return; // 頭一個是「播完才開始連播」的那一個，不算進總長
+    if (len === null) missing++;
+    else total += len;
+    lines.push(`#${c.number || ''} ${c.name || ''}：${len === null ? '讀不到長度' : formatLength(len)}`);
+  });
+  pill.textContent = `⏱ 連播 ${label} 共 ${formatLength(total)}${missing ? `（${missing} 支讀不到長度）` : ''}`;
+  pill.title = lines.join('\n');
 }
 
 // Update single cue row UI without full list rebuild
@@ -871,7 +976,7 @@ function updateCueRowUI(cue) {
   if (contEl) {
     let continueSymbol = '-';
     if (cue.continueMode === 1) continueSymbol = '⏩ 自動';
-    else if (cue.continueMode === 2) continueSymbol = '⏭️ 接續';
+    else if (cue.continueMode === 2) continueSymbol = cue.duration > 0 ? '⏭️ 接續' : '⏭️ 播完接';
     contEl.textContent = continueSymbol;
   }
 
@@ -976,7 +1081,7 @@ function updateInspector() {
 
   let contStr = '不接續';
   if (cue.continueMode === 1) contStr = '自動接續 (Auto-Continue)';
-  else if (cue.continueMode === 2) contStr = '接續後執行 (Auto-Follow)';
+  else if (cue.continueMode === 2) contStr = cue.duration > 0 ? '接續後執行 (Auto-Follow)' : '播完就接下一個 (Auto-Follow)';
   inspContinue.textContent = contStr;
   showVolumeInInspector(cue);
   inspTarget.textContent = cue.fileTarget || (cue.type === 'FadeCue' ? ((cue.fadeMode === 'fade-in' || (cue.name || '').includes('淡入')) ? '淡入至 100%' : '淡出至 0%') : '無實體檔案');
@@ -1660,6 +1765,72 @@ function scheduleTimer(fn, delayMs) {
   return tId;
 }
 
+// =============================================================================
+// 播完就接 (Auto-Follow on end)：continueMode 2 且 duration 0 (沒填秒數) 的 cue，
+// 等它的影片/聲音真的播完才接下一個 cue，不靠秒數。
+// GroupCue 看 followCueId 指定的子 cue 播完；沒指定就看最後一個影片/聲音子 cue。
+// =============================================================================
+const endFollows = new Map(); // 要等播完的 cue id -> 播完後要接下去的 cue
+const stagePlayIds = new Map(); // 舞台播放編號 -> cue id
+let stagePlaySeq = 0;
+
+function isFollowOnEnd(cue) {
+  return !!cue && cue.continueMode === 2 && !(cue.duration > 0);
+}
+
+function isMediaCue(c) {
+  return !!c && (c.type === 'VideoCue' || c.type === 'SoundCue' || c.type === 'AudioCue') &&
+    !!c.fileTarget && c.fileTarget !== '$null';
+}
+
+// 這個 cue 要等哪一個 cue 播完
+function getFollowDriver(cue) {
+  if (!cue) return null;
+  if (cue.type !== 'GroupCue') return isMediaCue(cue) ? cue : null;
+  const kids = [];
+  (function walk(c) { (c.children || []).forEach(ch => { kids.push(ch); walk(ch); }); })(cue);
+  if (cue.followCueId) {
+    const hit = kids.find(k => k.id === cue.followCueId);
+    if (hit) return hit;
+  }
+  const media = kids.filter(isMediaCue);
+  return media.length ? media[media.length - 1] : null;
+}
+
+function clearEndFollows() {
+  endFollows.clear();
+  stagePlayIds.clear();
+}
+
+function markCueDone(c) {
+  if (c && c._rowEl) {
+    c._rowEl.classList.remove('running');
+    const statusIcon = document.getElementById(`status-${c.id}`);
+    if (statusIcon) statusIcon.textContent = '✅';
+  }
+}
+
+// 自動接下一個 cue：執行它，待命移到它的下一個 (之後按 GO 不會重播)
+function followToNext(cue) {
+  const idx = flatCueList.indexOf(cue);
+  if (idx < 0) return;
+  const nextIdx = getNextExecutableIndex(idx);
+  if (nextIdx >= flatCueList.length) return;
+  const next = flatCueList[nextIdx];
+  markCueDone(cue);
+  executeCue(next);
+  const afterIdx = getNextExecutableIndex(nextIdx);
+  setStandbyIndex(afterIdx < flatCueList.length ? afterIdx : nextIdx);
+}
+
+// 某個影片/聲音 cue 播完了
+function onMediaCueEnded(cueId) {
+  const entry = endFollows.get(cueId);
+  if (!entry) return;
+  endFollows.delete(cueId);
+  followToNext(entry);
+}
+
 function executeCue(cue, forceImmediate = false) {
   if (!cue) return;
   getAudioContext();
@@ -1745,15 +1916,14 @@ function runCueAction(cue, forceImmediate = false) {
       // Handle auto-follow (continueMode === 2)
       if (cue.continueMode === 2) {
         const isInsideSimultaneousGroup = cue._parent && cue._parent.groupMode === 3;
-        if (!isInsideSimultaneousGroup) {
-          const nextIdx = getNextExecutableIndex(flatCueList.indexOf(cue));
-          if (nextIdx < flatCueList.length) {
-            setStandbyIndex(nextIdx);
-            executeCue(flatCueList[nextIdx]);
-          }
-        }
+        if (!isInsideSimultaneousGroup) followToNext(cue);
       }
     }, cue.duration * 1000);
+  } else if (isFollowOnEnd(cue)) {
+    // 沒填秒數：等影片/聲音播完就接下一個
+    const isInsideSimultaneousGroup = cue._parent && cue._parent.groupMode === 3;
+    const driver = getFollowDriver(cue);
+    if (!isInsideSimultaneousGroup && driver) endFollows.set(driver.id, cue);
   }
 }
 
@@ -1817,13 +1987,15 @@ function playSoundCue(cue) {
   audio.play().catch(e => console.warn('Audio play error:', e));
 
   audio.onended = () => {
+    const isCurrent = runningAudios.get(cue.id) === audio;
     allActiveAudios.delete(audio);
-    runningAudios.delete(cue.id);
+    if (isCurrent) runningAudios.delete(cue.id);
     if (cue._rowEl) {
       cue._rowEl.classList.remove('running');
       const statusIcon = document.getElementById(`status-${cue.id}`);
       if (statusIcon) statusIcon.textContent = '✅';
     }
+    if (isCurrent) onMediaCueEnded(cue.id);
   };
 }
 
@@ -1842,13 +2014,18 @@ function playVideoCue(cue) {
   const mediaUrl = getMediaUrl(cue.fileTarget);
 
   if (target.endsWith('.mp4') || target.endsWith('.mov') || target.endsWith('.webm')) {
+    // 播放編號：舞台播完會回報這個編號，用來「播完就接」
+    for (const [pid, cid] of stagePlayIds) { if (cid === cue.id) stagePlayIds.delete(pid); }
+    const playId = `p${Date.now().toString(36)}_${++stagePlaySeq}`;
+    stagePlayIds.set(playId, cue.id);
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
         type: 'STAGE_VIDEO_PLAY',
         src: mediaUrl,
         opacity: 1,
         fadeInDuration: getCueCrossfade(cue),
-        clip: CueClip.getClipEdit(cue) // 主音量、音量線、剪頭尾、聲音淡入淡出
+        clip: CueClip.getClipEdit(cue), // 主音量、音量線、剪頭尾、聲音淡入淡出
+        playId
       }));
     }
     // If stage screen is not connected, play audio locally so operator hears it
@@ -1872,13 +2049,15 @@ function playVideoCue(cue) {
 
       audio.play().catch(e => console.warn('Local video audio fallback warning:', e));
       audio.onended = () => {
+        const isCurrent = runningAudios.get(cue.id) === audio;
         allActiveAudios.delete(audio);
-        runningAudios.delete(cue.id);
+        if (isCurrent) runningAudios.delete(cue.id);
         if (cue._rowEl) {
           cue._rowEl.classList.remove('running');
           const statusIcon = document.getElementById(`status-${cue.id}`);
           if (statusIcon) statusIcon.textContent = '✅';
         }
+        if (isCurrent) onMediaCueEnded(cue.id);
       };
     }
   } else if (target.endsWith('.png') || target.endsWith('.jpg') || target.endsWith('.jpeg')) {
@@ -2021,6 +2200,7 @@ function panic() {
   // 1. 清除所有計時器與間隔任務
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
+  clearEndFollows();
   activeIntervals.forEach(id => clearInterval(id));
   activeIntervals.clear();
 
@@ -2069,6 +2249,7 @@ function stopRunningStateForEmergency() {
   // 1. 清除所有計時器與間隔任務 (Pre-wait, post-wait, continue, intervals)
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
+  clearEndFollows();
   activeIntervals.forEach(id => clearInterval(id));
   activeIntervals.clear();
 
@@ -2117,6 +2298,7 @@ function stopAndReset() {
   // 1. 清除所有計時器與間隔任務
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
+  clearEndFollows();
   activeIntervals.forEach(id => clearInterval(id));
   activeIntervals.clear();
 
@@ -2173,6 +2355,7 @@ function triggerGo() {
   // 並把上一個 GO 的列標成已結束 (聲音、畫面的淡出由這個 GO 的淡化處理)
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
+  clearEndFollows();
   flatCueList.forEach(c => {
     if (c._rowEl && c._rowEl.classList.contains('running')) {
       c._rowEl.classList.remove('running');

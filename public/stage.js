@@ -52,7 +52,7 @@ function connectWebSocket() {
 function handleStageCommand(msg) {
   switch (msg.type) {
     case 'STAGE_VIDEO_PLAY':
-      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null);
+      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null, msg.playId || null);
       break;
 
     case 'STAGE_IMAGE_SHOW':
@@ -279,7 +279,7 @@ function getStageAudioCtx() {
   return stageAudioCtx;
 }
 
-function playVideo(src, targetOpacity, fadeInDuration, clip) {
+function playVideo(src, targetOpacity, fadeInDuration, clip, playId) {
   const duration = fadeInDuration > 0 ? fadeInDuration : 0;
   cancelUnrevealedLayers();
   const layer = createLayer('video');
@@ -302,6 +302,13 @@ function playVideo(src, targetOpacity, fadeInDuration, clip) {
 
   const reveal = () => startCrossfade(layer, targetOpacity, duration);
   el.addEventListener('playing', reveal, { once: true });
+  // 播完回報控制台 (播完就接下一個 cue)；已被新 GO 蓋掉的畫面不回報
+  el.addEventListener('ended', () => {
+    if (!playId || layer.dying || !mediaLayers.includes(layer)) return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'STAGE_VIDEO_ENDED', playId }));
+    }
+  }, { once: true });
   el.addEventListener('error', () => {
     if (!layer.dying) reportMediaError(src, 'load');
   }, { once: true });
