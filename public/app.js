@@ -320,8 +320,10 @@ function setMode(mode) {
     inspEditView.style.display = 'flex';
   }
   document.querySelectorAll('.cue-row').forEach(r => {
-    r.title = mode === 'show' ? '雙擊立刻播放 (緊急處置)' : '雙擊可修改名稱';
+    r.title = mode === 'show' ? '雙擊立刻播放 (緊急處置)' : '雙擊可修改名稱，可直接拖拉排順序，Shift+點選可多選';
+    r.draggable = mode === 'edit';
   });
+  if (mode === 'show' && typeof clearMultiSelect === 'function') clearMultiSelect();
   updateInspector();
   refreshPanelRestoreBar();
 }
@@ -725,9 +727,13 @@ function buildCueList(preserveSelection = true) {
     return;
   }
   applySubtitleSwitch(projectData.subtitlesEnabled !== false);
+  syncAudioOutputs();
 
-  function traverse(cue, depth = 0, parentCue = null) {
+  // container：這一列要放進哪個框 (群組各自一個外框)；boxLevel：外面包了幾層群組框
+  // markAncestors：外面有幾層「只做標記」的群組 (這種群組不影響播放，裡面的 cue 照一般 cue 一個一個 GO)
+  function traverse(cue, depth = 0, parentCue = null, container = cueListContainer, boxLevel = 0, markAncestors = 0) {
     cue._depth = depth;
+    cue._execDepth = depth - markAncestors;
     cue._parent = parentCue;
     // 舊專案檔的 AudioCue 一律當成 SoundCue (類型名稱統一)，存檔時會寫成 SoundCue
     if (cue.type === 'AudioCue') cue.type = 'SoundCue';
@@ -738,12 +744,38 @@ function buildCueList(preserveSelection = true) {
     const row = document.createElement('div');
     row.className = 'cue-row';
     row.id = `row-${cue.id}`;
-    row.title = currentMode === 'show' ? '雙擊立刻播放 (緊急處置)' : '雙擊可修改名稱';
+    row.title = currentMode === 'show' ? '雙擊立刻播放 (緊急處置)' : '雙擊可修改名稱，可直接拖拉排順序，Shift+點選可多選';
+    if (multiSelIds.has(cue.id)) row.classList.add('multi-selected');
     cue._rowEl = row;
+
+    const isGroup = cue.type === 'GroupCue';
+    const isMark = isMarkGroup(cue);
+    let rowContainer = container;
+    let groupBox = null;
+    if (isGroup) {
+      groupBox = document.createElement('div');
+      groupBox.className = 'cue-group-box' + (isMark ? ' mark' : '');
+      if (isMark && cue.markColor) groupBox.style.setProperty('--mark-color', cue.markColor);
+      groupBox.dataset.cueid = cue.id;
+      container.appendChild(groupBox);
+      rowContainer = groupBox;
+      cue._boxEl = groupBox;
+    } else {
+      cue._boxEl = null;
+    }
+    // 外框佔掉的寬度從左右留白扣回來，欄位才會跟表頭對齊
+    const rowLevel = boxLevel + (isGroup ? 1 : 0);
+    if (rowLevel > 0) {
+      const pad = Math.max(2, 12 - 2 * rowLevel) + 'px';
+      row.style.paddingLeft = pad;
+      row.style.paddingRight = pad;
+    }
+    if (isGroup) row.classList.add('group-head');
 
     // Type Badge
     let tagClass = 'group';
     let typeLabel = 'GROUP';
+    if (isMark) { tagClass = 'mark'; typeLabel = '標記'; }
     if (cue.type === 'SoundCue') { tagClass = 'audio'; typeLabel = 'SOUND'; }
     else if (cue.type === 'VideoCue') { tagClass = 'video'; typeLabel = 'VIDEO'; }
     else if (cue.type === 'ImageCue') { tagClass = 'image'; typeLabel = 'IMAGE'; }
@@ -760,6 +792,7 @@ function buildCueList(preserveSelection = true) {
 
     const hasChildren = cue.children && cue.children.length > 0;
     const arrowIcon = hasChildren ? (cue._collapsed ? '▶' : '▼') : '•';
+    if (isMark) continueSymbol = '-';
 
     row.innerHTML = `
       <div class="cue-status-icon"><span id="status-${cue.id}">⏸️</span></div>
@@ -783,6 +816,11 @@ function buildCueList(preserveSelection = true) {
         buildCueList(true);
         return;
       }
+      if (currentMode === 'edit' && e.shiftKey) {
+        selectRangeTo(cue);
+        return;
+      }
+      clearMultiSelect();
       setStandbyIndex(flatCueList.indexOf(cue));
     });
 
@@ -802,23 +840,29 @@ function buildCueList(preserveSelection = true) {
         stopRunningStateForEmergency();
 
         // 2. 待命游標移至該 Cue，並立刻無延遲播放指定 Cue
-        const cueIdx = flatCueList.indexOf(cue);
+        const rawIdx = flatCueList.indexOf(cue);
+        const cueIdx = rawIdx === -1 ? -1 : resolveExecutableIndex(rawIdx);
         if (cueIdx !== -1) {
+          const runCue = flatCueList[cueIdx];
           setStandbyIndex(cueIdx);
-          executeCue(cue, true);
+          liftStageBlackout();
+          executeCue(runCue, true);
           const nextIdx = getNextExecutableIndex(cueIdx);
           if (nextIdx < flatCueList.length) {
-            setStandbyIndex(nextIdx);
+            setStandbyIndex(resolveExecutableIndex(nextIdx));
           }
         }
       }
     });
 
-    cueListContainer.appendChild(row);
+    rowContainer.appendChild(row);
+    initRowDrag(row, cue);
 
     // Recursively process children if not collapsed
-    if (hasChildren && !cue._collapsed) {
-      cue.children.forEach(child => traverse(child, depth + 1, cue));
+    // (標記群組收合時子項仍在清單裡，只是藏起來，GO 照樣一個一個走到；走到時自動展開)
+    if (hasChildren && (!cue._collapsed || isMark)) {
+      if (isMark && cue._collapsed) groupBox.classList.add('collapsed');
+      cue.children.forEach(child => traverse(child, depth + 1, cue, groupBox, boxLevel + 1, markAncestors + (isMark ? 1 : 0)));
     }
   }
 
@@ -893,7 +937,7 @@ function formatLength(sec) {
 
 // 找出最長的一串「播完接」：頭一個 cue 播完後，後面一路自動接到最後一個
 function findFollowChain() {
-  const top = flatCueList.filter(c => c._depth === 0);
+  const top = flatCueList.filter(c => execDepthOf(c) === 0 && !isMarkGroup(c));
   let best = null;
   for (let i = 0; i < top.length; i++) {
     if (!isFollowOnEnd(top[i]) || (i > 0 && isFollowOnEnd(top[i - 1]))) continue;
@@ -1000,6 +1044,15 @@ function setStandbyIndex(idx) {
 
   standbyIndex = idx;
   const cue = flatCueList[standbyIndex];
+  // 走到收合的標記群組裡面：自動展開讓操作員看得到
+  for (let p = cue ? cue._parent : null; p; p = p._parent) {
+    if (isMarkGroup(p) && p._collapsed && p._boxEl) {
+      p._collapsed = false;
+      p._boxEl.classList.remove('collapsed');
+      const tg = p._rowEl && p._rowEl.querySelector('.collapse-toggle');
+      if (tg) tg.textContent = '▼';
+    }
+  }
 
   if (cue && cue._rowEl) {
     cue._rowEl.classList.add('standby', 'selected');
@@ -1047,13 +1100,15 @@ function showVolumeInInspector(cue) {
   const isSound = cueHasEditableMedia(cue);
   const summary = isSound ? clipEditSummary(cue) : '';
   if (inspVolumeRow) inspVolumeRow.style.display = isSound ? 'flex' : 'none';
-  if (inspVolume) inspVolume.textContent = `${pct}% (${volumeToDbText(pct)})${summary ? '・✂️ ' + summary : ''}`;
+  const routeText = (window.AudioRouter && cueHasSoundFile(cue) && (AudioRouter.channelMode(cue) !== 'stereo' || AudioRouter.getOutputs().length))
+    ? '・🔊 ' + AudioRouter.describeCue(cue) : '';
+  if (inspVolume) inspVolume.textContent = `${pct}% (${volumeToDbText(pct)})${summary ? '・✂️ ' + summary : ''}${routeText}`;
   if (rowCueVolume) rowCueVolume.style.display = isSound ? 'flex' : 'none';
   const rowClip = document.getElementById('row-clip-edit');
   if (rowClip) rowClip.style.display = isSound ? 'flex' : 'none';
   const sumEl = document.getElementById('clip-edit-summary');
   if (sumEl) sumEl.textContent = summary || '未剪輯';
-  if (editCueVolume && document.activeElement !== editCueVolume) editCueVolume.value = String(pct);
+  if (editCueVolume && document.activeElement !== editCueVolume) editCueVolume.value = String(CueClip.pctToSlider(pct));
   if (editCueVolumeNum && document.activeElement !== editCueVolumeNum) editCueVolumeNum.value = String(pct);
   if (editCueVolumeDb) editCueVolumeDb.textContent = volumeToDbText(pct);
 }
@@ -1070,12 +1125,14 @@ function updateInspector() {
     inspTarget.textContent = '-';
     if (inspVolumeRow) inspVolumeRow.style.display = 'none';
     if (rowCueVolume) rowCueVolume.style.display = 'none';
+    const rr = document.getElementById('row-audio-route');
+    if (rr) rr.style.display = 'none';
     return;
   }
 
   // Show Mode View
   inspName.textContent = (cue.number ? `#${cue.number} ` : '') + (cue.name || '未命名 Cue');
-  inspType.textContent = cue.type + (cue.groupMode ? ` (GroupMode: ${cue.groupMode})` : '');
+  inspType.textContent = isMarkGroup(cue) ? 'GroupCue (只做標記，不影響播放)' : cue.type + (cue.type === 'GroupCue' && cue.groupMode ? ` (GroupMode: ${cue.groupMode})` : '');
   inspPrewait.textContent = cue.preWait > 0 ? `${parseFloat(cue.preWait).toFixed(1)}s` : '0.0s';
   inspDuration.textContent = cue.duration > 0 ? `${parseFloat(cue.duration).toFixed(1)}s` : '0.0s';
 
@@ -1095,8 +1152,9 @@ function updateInspector() {
     editCueDuration.value = parseFloat(cue.duration || 0);
     editCuePostwait.value = parseFloat(cue.postWait || 0);
     editCueContinue.value = String(cue.continueMode || 0);
-    editCueGroupMode.value = String(cue.groupMode || 1);
+    editCueGroupMode.value = isMarkGroup(cue) ? 'mark' : String(cue.groupMode === 3 ? 3 : 1);
     editCueTarget.value = cue.fileTarget || '';
+    updateAudioRouteInspector(cue);
 
     // Show/hide type-specific settings
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
@@ -1124,7 +1182,15 @@ function bindInspectorFormInputs() {
     cue.postWait = parseFloat(editCuePostwait.value) || 0;
     cue.continueMode = parseInt(editCueContinue.value, 10) || 0;
     if (cue.type === 'GroupCue') {
-      cue.groupMode = parseInt(editCueGroupMode.value, 10) || 1;
+      if (editCueGroupMode.value === 'mark') {
+        cue.markOnly = true;
+        if (cue.groupMode !== 3 && cue.groupMode !== 1) cue.groupMode = 1;
+      } else {
+        delete cue.markOnly;
+        cue.groupMode = parseInt(editCueGroupMode.value, 10) || 1;
+      }
+    } else {
+      delete cue.markOnly;
     }
     if (cue.type === 'FadeCue') {
       cue.fadeMode = editFadeMode.value;
@@ -1151,6 +1217,7 @@ function bindInspectorFormInputs() {
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
     fadeOptionsContainer.style.display = cue.type === 'FadeCue' ? 'block' : 'none';
     showVolumeInInspector(cue);
+    updateAudioRouteInspector(cue);
 
     updateCueRowUI(cue);
   };
@@ -1161,20 +1228,21 @@ function bindInspectorFormInputs() {
     if (!cue || !cueHasEditableMedia(cue)) return;
     let pct = Math.round(parseFloat(raw));
     if (!Number.isFinite(pct)) return;
-    pct = Math.min(100, Math.max(0, pct));
+    pct = Math.min(CueClip.MAX_GAIN_PCT, Math.max(0, pct));
     cue.volume = pct;
     applyLiveVolume(cue);
     showVolumeInInspector(cue);
   };
   if (editCueVolume) editCueVolume.addEventListener('input', () => {
-    if (editCueVolumeNum) editCueVolumeNum.value = editCueVolume.value;
-    onVolumeChange(editCueVolume.value);
+    const pct = Math.round(CueClip.sliderToPct(editCueVolume.value));
+    if (editCueVolumeNum) editCueVolumeNum.value = String(pct);
+    onVolumeChange(pct);
   });
   if (editCueVolumeNum) {
     editCueVolumeNum.addEventListener('input', () => {
       if (editCueVolumeNum.value === '') return;
       onVolumeChange(editCueVolumeNum.value);
-      if (editCueVolume) editCueVolume.value = String(Math.round(getCueVolume(flatCueList[standbyIndex]) * 100));
+      if (editCueVolume) editCueVolume.value = String(CueClip.pctToSlider(Math.round(getCueVolume(flatCueList[standbyIndex]) * 100)));
     });
     editCueVolumeNum.addEventListener('change', () => {
       const cue = flatCueList[standbyIndex];
@@ -1353,6 +1421,15 @@ fileInputProject.addEventListener('change', async (e) => {
 // Cue Structure Editing (Add, Delete, Duplicate, Move, Indent, Outdent)
 // -----------------------------------------------------------------------------
 
+// 最上層的 cue 清單 (QLab 匯入的專案外面還包一層 Main Cue List)
+function topLevelList() {
+  const root = projectData.rootCue;
+  if (!root.children) root.children = [];
+  let list = root.children;
+  if (list.length === 1 && list[0].name === 'Main Cue List' && list[0].children) list = list[0].children;
+  return list;
+}
+
 function getCueParentAndSiblings(cue) {
   if (!cue) return { parent: null, siblings: [] };
   const parent = cue._parent;
@@ -1411,12 +1488,15 @@ function addNewCue(type) {
     newCue.stopTargetWhenDone = true;
   }
 
-  if (siblings.length === 0) {
+  if (!selectedCue) {
+    topLevelList().push(newCue);
+  } else if (siblings.length === 0) {
     siblings.push(newCue);
   } else {
     const curIdx = siblings.indexOf(selectedCue);
     if (curIdx !== -1) {
-      siblings.splice(curIdx + 1, 0, newCue);
+      // 「⬆ 上面」：加在選取的前面 (選第 1 個時就是加在最前面)
+      siblings.splice(addCueAbove ? curIdx : curIdx + 1, 0, newCue);
     } else {
       siblings.push(newCue);
     }
@@ -1744,12 +1824,44 @@ function renderMediaFileList() {
 // Playback Engine (GO, Stop, Panic, Fade, Audio, Video)
 // -----------------------------------------------------------------------------
 
+// 只做標記的群組：不影響播放，GO 時當作不存在，裡面的 cue 跟外面的 cue 一樣一個一個走
+function isMarkGroup(cue) {
+  return !!cue && cue.type === 'GroupCue' && cue.markOnly === true;
+}
+
+function execDepthOf(cue) {
+  return cue && Number.isFinite(cue._execDepth) ? cue._execDepth : (cue ? cue._depth : 0);
+}
+
+// 待命停在標記群組上時，真正要 GO 的是它裡面第一個 cue
+function resolveExecutableIndex(idx) {
+  let i = idx;
+  while (i >= 0 && i < flatCueList.length - 1 && isMarkGroup(flatCueList[i]) &&
+         flatCueList[i + 1]._parent === flatCueList[i]) {
+    i++;
+  }
+  return i;
+}
+
+// 往上找第一個不是標記群組的上層 (標記群組不算一層)
+function playbackParent(cue) {
+  let p = cue ? cue._parent : null;
+  while (p && isMarkGroup(p)) p = p._parent;
+  return p;
+}
+
+function isInsideSimultaneous(cue) {
+  const p = playbackParent(cue);
+  return !!p && p.groupMode === 3;
+}
+
 function getNextExecutableIndex(currentIdx) {
   const current = flatCueList[currentIdx];
   if (!current) return currentIdx + 1;
 
+  const d = execDepthOf(current);
   for (let i = currentIdx + 1; i < flatCueList.length; i++) {
-    if (flatCueList[i]._depth <= current._depth) {
+    if (execDepthOf(flatCueList[i]) <= d) {
       return i;
     }
   }
@@ -1814,13 +1926,14 @@ function markCueDone(c) {
 function followToNext(cue) {
   const idx = flatCueList.indexOf(cue);
   if (idx < 0) return;
-  const nextIdx = getNextExecutableIndex(idx);
-  if (nextIdx >= flatCueList.length) return;
+  const rawNext = getNextExecutableIndex(idx);
+  if (rawNext >= flatCueList.length) return;
+  const nextIdx = resolveExecutableIndex(rawNext);
   const next = flatCueList[nextIdx];
   markCueDone(cue);
   executeCue(next);
   const afterIdx = getNextExecutableIndex(nextIdx);
-  setStandbyIndex(afterIdx < flatCueList.length ? afterIdx : nextIdx);
+  setStandbyIndex(afterIdx < flatCueList.length ? resolveExecutableIndex(afterIdx) : nextIdx);
 }
 
 // 某個影片/聲音 cue 播完了
@@ -1858,6 +1971,14 @@ function runCueAction(cue, forceImmediate = false) {
   const isAudio = lower.endsWith('.wav') || lower.endsWith('.mp3') || lower.endsWith('.m4a') || lower.endsWith('.aac');
 
   if (cue.type === 'GroupCue') {
+    if (isMarkGroup(cue)) {
+      // 標記群組本身不做事；被上層同時播放的群組帶起來時，裡面的也一起同時播
+      if (cue.children && cue.children.length) {
+        if (isInsideSimultaneous(cue)) cue.children.forEach(child => executeCue(child, forceImmediate));
+        else executeCue(cue.children[0], forceImmediate);
+      }
+      return;
+    }
     if (cue.children && cue.children.length) {
       if (cue.groupMode === 3) {
         // GroupMode 3: Start all children simultaneously
@@ -1892,12 +2013,13 @@ function runCueAction(cue, forceImmediate = false) {
   // Handle auto-continue (continueMode === 1)
   // 防禦機制：若位於 simultaneous group (groupMode === 3) 內，所有子項目已同步啟動，不進行同層連鎖觸發
   if (cue.continueMode === 1) {
-    const isInsideSimultaneousGroup = cue._parent && cue._parent.groupMode === 3;
+    const isInsideSimultaneousGroup = isInsideSimultaneous(cue);
     if (!isInsideSimultaneousGroup) {
       const postDelayMs = (cue.postWait || 0) * 1000;
       scheduleTimer(() => {
-        const nextIdx = getNextExecutableIndex(flatCueList.indexOf(cue));
-        if (nextIdx < flatCueList.length) {
+        const rawNext = getNextExecutableIndex(flatCueList.indexOf(cue));
+        if (rawNext < flatCueList.length) {
+          const nextIdx = resolveExecutableIndex(rawNext);
           setStandbyIndex(nextIdx);
           executeCue(flatCueList[nextIdx]);
         }
@@ -1915,24 +2037,24 @@ function runCueAction(cue, forceImmediate = false) {
       }
       // Handle auto-follow (continueMode === 2)
       if (cue.continueMode === 2) {
-        const isInsideSimultaneousGroup = cue._parent && cue._parent.groupMode === 3;
+        const isInsideSimultaneousGroup = isInsideSimultaneous(cue);
         if (!isInsideSimultaneousGroup) followToNext(cue);
       }
     }, cue.duration * 1000);
   } else if (isFollowOnEnd(cue)) {
     // 沒填秒數：等影片/聲音播完就接下一個
-    const isInsideSimultaneousGroup = cue._parent && cue._parent.groupMode === 3;
+    const isInsideSimultaneousGroup = isInsideSimultaneous(cue);
     const driver = getFollowDriver(cue);
     if (!isInsideSimultaneousGroup && driver) endFollows.set(driver.id, cue);
   }
 }
 
-// 聲音 cue 整段音量：專案檔欄位 volume，0–100 (%)，沒寫就是 100。
+// 聲音 cue 整段音量：專案檔欄位 volume，0–398 (%)，沒寫就是 100 (398% ≈ +12 dB)。
 // 淡入會回到這個音量，淡出從目前音量降到 0。
 function getCueVolume(cue) {
   const v = parseFloat(cue && cue.volume);
   if (!Number.isFinite(v)) return 1;
-  return Math.min(100, Math.max(0, v)) / 100;
+  return Math.min(CueClip.MAX_GAIN_PCT, Math.max(0, v)) / 100;
 }
 
 function volumeToDbText(percent) {
@@ -1954,7 +2076,11 @@ function applyLiveVolume(cue) {
 // 把 cue 的剪輯設定 (主音量、音量線、剪頭尾、淡入淡出) 套到播放元素上。
 // 之後 element.volume 代表「淡化音量」(淡化 cue 用)，起始 1。
 function attachCueClip(el, cue) {
-  CueClip.attachClipEdit(el, () => CueClip.getClipEdit(cue), { audioCtx });
+  // 聲音元素才套聲音輸出設定 (聲道、輸出路)；影片的聲音由舞台視窗播放
+  const isAudioEl = el && el.tagName === 'AUDIO';
+  const route = isAudioEl && window.AudioRouter ? AudioRouter.routeFor(cue) : undefined;
+  if (route) getAudioContext();
+  CueClip.attachClipEdit(el, () => CueClip.getClipEdit(cue), { audioCtx, route });
   el._baseVolume = 1;
   el.volume = 1;
   return el;
@@ -2341,15 +2467,24 @@ function stopAndReset() {
     }
   });
 
+  // 演出模式：舞台黑幕，直到再按 GO
+  if (currentMode === 'show') setStageBlackout(true);
+
   // 停在原本的位置，不跳回第一項
   const here = flatCueList[standbyIndex];
-  showToast(here ? `⏹️ 全部停止，停在 ${here.number ? '#' + here.number + ' ' : ''}${here.name || ''}` : '⏹️ 全部停止');
+  const bo = currentMode === 'show' ? '＋黑幕' : '';
+  const boTip = currentMode === 'show' ? '（按 GO 解除黑幕）' : '';
+  showToast(here ? `⏹️ 全部停止${bo}，停在 ${here.number ? '#' + here.number + ' ' : ''}${here.name || ''}${boTip}` : `⏹️ 全部停止${bo}${boTip}`);
 }
 
 function triggerGo() {
   if (standbyIndex < 0 || standbyIndex >= flatCueList.length) return;
 
+  // 待命在標記群組上：GO 它裡面第一個 cue
+  const execIdx = resolveExecutableIndex(standbyIndex);
+  if (execIdx !== standbyIndex) setStandbyIndex(execIdx);
   const cueToExecute = flatCueList[standbyIndex];
+  liftStageBlackout();
 
   // GO 就是停掉上一個：取消上一個 GO 還沒跑到的排程 (例如延遲才出的畫面)，
   // 並把上一個 GO 的列標成已結束 (聲音、畫面的淡出由這個 GO 的淡化處理)
@@ -2368,7 +2503,7 @@ function triggerGo() {
 
   const nextIdx = getNextExecutableIndex(standbyIndex);
   if (nextIdx < flatCueList.length) {
-    setStandbyIndex(nextIdx);
+    setStandbyIndex(resolveExecutableIndex(nextIdx));
   }
 }
 
@@ -2443,6 +2578,7 @@ function auditionCue(cue) {
 
   getAudioContext();
   stopAudition();
+  liftStageBlackout(); // 試聽要看得到舞台畫面
 
   const target = (cue.fileTarget || '').trim();
   const lower = target.toLowerCase();
@@ -2631,10 +2767,18 @@ window.addEventListener('keydown', (e) => {
       mainSubToggleBlank();
     }
     else if (e.code === 'Escape') {
+      // Esc = STOP (全部停止＋黑幕，按 GO 解除)；Shift+Esc = PANIC
       e.preventDefault();
-      panic();
+      if (e.repeat) return;
+      if (e.shiftKey) panic();
+      else stopAndReset();
     }
   } else {
+    if (e.code === 'Escape' && !e.repeat && !document.querySelector('.modal-backdrop[style*="flex"]')) {
+      e.preventDefault();
+      if (e.shiftKey) panic(); else stopAndReset();
+      return;
+    }
     // Edit Mode Shortcuts
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') {
       e.preventDefault();
@@ -2996,6 +3140,552 @@ if (panelSubFileInput) {
 if (panelSubGoBtn) panelSubGoBtn.addEventListener('click', mainSubGo);
 if (panelSubBlankBtn) panelSubBlankBtn.addEventListener('click', mainSubToggleBlank);
 if (panelSubBackBtn) panelSubBackBtn.addEventListener('click', mainSubBack);
+
+// =============================================================================
+// ⬛ STOP 黑幕：按 STOP (或 Esc) 舞台立刻全黑，直到再按 GO (或雙擊 cue 緊急播放)
+// =============================================================================
+let stageBlackoutOn = false;
+function setStageBlackout(on) {
+  stageBlackoutOn = !!on;
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: stageBlackoutOn }));
+  }
+  let pill = document.getElementById('blackout-pill');
+  if (!pill) {
+    const host = document.querySelector('.status-info');
+    if (!host) return;
+    pill = document.createElement('div');
+    pill.id = 'blackout-pill';
+    pill.className = 'status-pill blackout-pill';
+    pill.textContent = '⬛ 黑幕中：按 GO 解除';
+    host.insertBefore(pill, host.firstChild);
+  }
+  pill.style.display = stageBlackoutOn ? '' : 'none';
+}
+function liftStageBlackout() {
+  if (stageBlackoutOn) setStageBlackout(false);
+}
+
+// =============================================================================
+// 新增 Cue 的位置：加在選取的上面或下面 (選第 1 個 + 上面 = 加在最前面)
+// =============================================================================
+let addCueAbove = false;
+try { addCueAbove = localStorage.getItem('cuemaster.addAbove') === '1'; } catch (e) {}
+const btnAddPosAbove = document.getElementById('btn-add-pos-above');
+const btnAddPosBelow = document.getElementById('btn-add-pos-below');
+function applyAddPosition(above) {
+  addCueAbove = !!above;
+  try { localStorage.setItem('cuemaster.addAbove', addCueAbove ? '1' : '0'); } catch (e) {}
+  if (btnAddPosAbove) btnAddPosAbove.classList.toggle('on', addCueAbove);
+  if (btnAddPosBelow) btnAddPosBelow.classList.toggle('on', !addCueAbove);
+}
+applyAddPosition(addCueAbove);
+if (btnAddPosAbove) btnAddPosAbove.addEventListener('click', (e) => { e.stopPropagation(); applyAddPosition(true); });
+if (btnAddPosBelow) btnAddPosBelow.addEventListener('click', (e) => { e.stopPropagation(); applyAddPosition(false); });
+
+// =============================================================================
+// 多選 (編輯模式 Shift+點選，同一層) 與「包成標記群組」「解散群組」
+// =============================================================================
+const multiSelIds = new Set();
+function findCueById(id, node = projectData ? projectData.rootCue : null) {
+  if (!node) return null;
+  if (node.id === id) return node;
+  for (const ch of (node.children || [])) {
+    const hit = findCueById(id, ch);
+    if (hit) return hit;
+  }
+  return null;
+}
+function clearMultiSelect() {
+  multiSelIds.forEach(id => {
+    const c = flatCueList.find(x => x.id === id);
+    if (c && c._rowEl) c._rowEl.classList.remove('multi-selected');
+  });
+  multiSelIds.clear();
+}
+function selectRangeTo(cue) {
+  const anchor = flatCueList[standbyIndex];
+  const idx = flatCueList.indexOf(cue);
+  if (!anchor || anchor._parent !== cue._parent) {
+    clearMultiSelect();
+    setStandbyIndex(idx);
+    if (anchor && anchor !== cue) showToast('多選只能選同一層的 Cue (同一個群組裡)');
+    return;
+  }
+  const { siblings } = getCueParentAndSiblings(anchor);
+  const a = siblings.indexOf(anchor), b = siblings.indexOf(cue);
+  clearMultiSelect();
+  siblings.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(c => {
+    multiSelIds.add(c.id);
+    if (c._rowEl) c._rowEl.classList.add('multi-selected');
+  });
+}
+
+function newCueId() {
+  return `cue_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+}
+
+function wrapSelectionInMarkGroup() {
+  const sel = flatCueList[standbyIndex];
+  if (!sel) return;
+  const { siblings } = getCueParentAndSiblings(sel);
+  let items = siblings.filter(c => multiSelIds.has(c.id));
+  if (!items.length) items = [sel];
+  const at = siblings.indexOf(items[0]);
+  const group = {
+    id: newCueId(), type: 'GroupCue', number: '', name: '標記群組',
+    preWait: 0, duration: 0, postWait: 0, continueMode: 0, groupMode: 1,
+    markOnly: true, fileTarget: '', children: []
+  };
+  items.forEach(c => siblings.splice(siblings.indexOf(c), 1));
+  group.children = items;
+  siblings.splice(at, 0, group);
+  clearMultiSelect();
+  buildCueList(false);
+  const gi = flatCueList.indexOf(group);
+  if (gi !== -1) setStandbyIndex(gi);
+  showToast(`🏷️ 已把 ${items.length} 個 Cue 包成標記群組 (不影響播放)，雙擊可改名`);
+}
+
+function ungroupSelected() {
+  const sel = flatCueList[standbyIndex];
+  if (!sel || sel.type !== 'GroupCue') { showToast('請先選一個群組'); return; }
+  const kids = sel.children || [];
+  if (!confirm(`解散群組「${sel.name || '未命名'}」？裡面的 ${kids.length} 個 Cue 會留在原位置，只拿掉群組框。`)) return;
+  const { siblings } = getCueParentAndSiblings(sel);
+  const at = siblings.indexOf(sel);
+  siblings.splice(at, 1, ...kids);
+  buildCueList(false);
+  const first = kids[0] ? flatCueList.indexOf(kids[0]) : Math.min(at, flatCueList.length - 1);
+  if (first >= 0) setStandbyIndex(first);
+  showToast('📤 已解散群組');
+}
+const btnCueWrapMark = document.getElementById('btn-cue-wrap-mark');
+if (btnCueWrapMark) btnCueWrapMark.addEventListener('click', wrapSelectionInMarkGroup);
+const btnCueUngroup = document.getElementById('btn-cue-ungroup');
+if (btnCueUngroup) btnCueUngroup.addEventListener('click', ungroupSelected);
+
+// =============================================================================
+// 拖拉：編輯模式可以直接拖 cue 排順序 (拖到群組中間 = 放進群組)，
+//       也可以把檔案從檔案總管直接拖進清單
+// =============================================================================
+let dragCueId = null;
+
+function isFileDrag(e) {
+  const t = e.dataTransfer && e.dataTransfer.types;
+  return !!t && Array.from(t).includes('Files');
+}
+
+function isDescendant(node, maybeChild) {
+  if (!node || !node.children) return false;
+  return node.children.some(c => c === maybeChild || isDescendant(c, maybeChild));
+}
+
+function dropPositionFor(e, row, cue) {
+  const r = row.getBoundingClientRect();
+  const f = r.height > 0 ? (e.clientY - r.top) / r.height : 0.5;
+  if (cue.type === 'GroupCue') {
+    if (f < 0.3) return 'before';
+    const open = cue.children && cue.children.length && (!cue._collapsed || isMarkGroup(cue));
+    if (open) return 'into-first';
+    return f > 0.7 ? 'after' : 'into';
+  }
+  return f < 0.5 ? 'before' : 'after';
+}
+
+function clearDropMarks() {
+  document.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach(el => {
+    el.classList.remove('drop-before', 'drop-after', 'drop-into');
+  });
+}
+
+function markDrop(row, pos) {
+  clearDropMarks();
+  if (pos === 'before') row.classList.add('drop-before');
+  else if (pos === 'after') row.classList.add('drop-after');
+  else row.classList.add('drop-into');
+}
+
+// 把 node 放到 target 的 pos (before / after / into / into-first)；target 為 null = 放到清單最後
+function placeCueAt(node, target, pos) {
+  if (!target) {
+    topLevelList().push(node);
+    return true;
+  }
+  if (pos === 'into' || pos === 'into-first') {
+    if (!target.children) target.children = [];
+    if (pos === 'into') target.children.push(node); else target.children.unshift(node);
+    target._collapsed = false;
+    return true;
+  }
+  const { siblings } = getCueParentAndSiblings(target);
+  const i = siblings.indexOf(target);
+  if (i === -1) { siblings.push(node); return true; }
+  siblings.splice(pos === 'before' ? i : i + 1, 0, node);
+  return true;
+}
+
+function moveCueTo(dragId, target, pos) {
+  const node = flatCueList.find(c => c.id === dragId) || findCueById(dragId);
+  if (!node || node === target) return;
+  if (target && isDescendant(node, target)) { showToast('不能把群組拖進它自己裡面'); return; }
+  const from = getCueParentAndSiblings(node).siblings;
+  const i = from.indexOf(node);
+  if (i === -1) return;
+  from.splice(i, 1);
+  placeCueAt(node, target, pos);
+  clearMultiSelect();
+  buildCueList(false);
+  const ni = flatCueList.indexOf(node);
+  if (ni !== -1) setStandbyIndex(ni);
+}
+
+function initRowDrag(row, cue) {
+  row.draggable = currentMode === 'edit';
+  row.addEventListener('dragstart', (e) => {
+    if (currentMode !== 'edit') { e.preventDefault(); return; }
+    dragCueId = cue.id;
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/x-cue-id', cue.id); } catch (err) {}
+    row.classList.add('dragging');
+  });
+  row.addEventListener('dragend', () => {
+    dragCueId = null;
+    row.classList.remove('dragging');
+    clearDropMarks();
+  });
+  row.addEventListener('dragover', (e) => {
+    const files = isFileDrag(e);
+    if (!files && !dragCueId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (currentMode !== 'edit') { e.dataTransfer.dropEffect = 'none'; return; }
+    e.dataTransfer.dropEffect = files ? 'copy' : 'move';
+    markDrop(row, dropPositionFor(e, row, cue));
+  });
+  row.addEventListener('drop', (e) => {
+    const files = isFileDrag(e);
+    if (!files && !dragCueId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const pos = dropPositionFor(e, row, cue);
+    clearDropMarks();
+    if (currentMode !== 'edit') { showToast('請先切到 ✏️ 專案編輯 再拖拉'); return; }
+    if (files) importDroppedFiles(e.dataTransfer.files, cue, pos);
+    else if (dragCueId) moveCueTo(dragCueId, cue, pos);
+    dragCueId = null;
+  });
+}
+
+// 清單空白處：放到最後
+cueListContainer.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e) && !dragCueId) return;
+  e.preventDefault();
+  if (currentMode !== 'edit') { e.dataTransfer.dropEffect = 'none'; return; }
+  e.dataTransfer.dropEffect = isFileDrag(e) ? 'copy' : 'move';
+  clearDropMarks();
+});
+cueListContainer.addEventListener('drop', (e) => {
+  if (!isFileDrag(e) && !dragCueId) return;
+  e.preventDefault();
+  clearDropMarks();
+  if (currentMode !== 'edit') { showToast('請先切到 ✏️ 專案編輯 再拖拉'); return; }
+  if (!projectData) { showToast('請先開啟或新增專案'); return; }
+  if (isFileDrag(e)) importDroppedFiles(e.dataTransfer.files, null, 'end');
+  else if (dragCueId) moveCueTo(dragCueId, null, 'end');
+  dragCueId = null;
+});
+// 檔案拖到視窗其他地方：不要讓程式把檔案打開 (會蓋掉控制台)
+window.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+window.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+
+const DROP_AUDIO = /\.(wav|mp3|m4a|aac)$/i;
+const DROP_VIDEO = /\.(mp4|mov|webm)$/i;
+const DROP_IMAGE = /\.(png|jpe?g|webp|bmp|svg)$/i;
+
+async function importDroppedFiles(fileList, target, pos) {
+  if (!projectData) { showToast('請先開啟或新增專案'); return; }
+  const files = Array.from(fileList || []).filter(f => DROP_AUDIO.test(f.name) || DROP_VIDEO.test(f.name) || DROP_IMAGE.test(f.name));
+  const skipped = (fileList ? fileList.length : 0) - files.length;
+  if (!files.length) { showToast('⚠️ 只能拖聲音 (wav/mp3/m4a/aac)、影片 (mp4/mov/webm) 或圖片檔'); return; }
+
+  const native = window.cueMasterNative && typeof window.cueMasterNative.getPathForFile === 'function';
+  const paths = files.map(f => native ? window.cueMasterNative.getPathForFile(f) : '');
+  let results = [];
+  if (paths.every(p => p)) {
+    try {
+      const check = await (await fetch('/api/media/import', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths, copy: false })
+      })).json();
+      results = check.results || [];
+      const outside = results.filter(r => r && !r.inside);
+      if (outside.length) {
+        const ok = confirm(`${outside.length} 個檔案不在素材資料夾裡。\n要複製到素材資料夾裡的「拖入的素材」資料夾嗎？\n(選「取消」就只加入在素材資料夾裡的檔案)`);
+        if (ok) {
+          showToast('📥 複製檔案中…', 10000);
+          const done = await (await fetch('/api/media/import', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths, copy: true })
+          })).json();
+          results = done.results || [];
+        } else {
+          results = results.map(r => (r && r.inside ? r : null));
+        }
+      }
+    } catch (e) {
+      showToast('⚠️ 無法讀取拖進來的檔案位置');
+      return;
+    }
+  } else {
+    // 不是在 Cue Master 程式裡 (例如瀏覽器)：用檔名到素材資料夾裡找
+    await refreshMediaFiles();
+    results = files.map(f => {
+      const hits = mediaFilesList.filter(m => m.name === f.name);
+      return hits.length === 1 ? { inside: true, rel: hits[0].path } : null;
+    });
+  }
+
+  const created = [];
+  let anchor = target;
+  let anchorPos = pos === 'end' ? null : pos;
+  files.forEach((f, i) => {
+    const r = results[i];
+    if (!r || !r.rel) return;
+    const type = DROP_AUDIO.test(f.name) ? 'SoundCue' : DROP_VIDEO.test(f.name) ? 'VideoCue' : 'ImageCue';
+    const cue = {
+      id: newCueId(), type, number: '', name: f.name.replace(/\.[^.]+$/, ''),
+      preWait: 0, duration: 0, postWait: 0, continueMode: 0, groupMode: 1,
+      fileTarget: r.rel, children: []
+    };
+    if (!anchor) placeCueAt(cue, null, 'end');
+    else placeCueAt(cue, anchor, anchorPos);
+    // 下一個檔案接在這一個後面，保持拖進來的順序
+    anchor = cue;
+    anchorPos = 'after';
+    created.push(cue);
+  });
+  if (!created.length) { showToast('⚠️ 沒有加入任何檔案 (找不到檔案或沒有複製)'); return; }
+  buildCueList(false);
+  const ni = flatCueList.indexOf(created[0]);
+  if (ni !== -1) setStandbyIndex(ni);
+  refreshMediaFiles().catch(() => {});
+  const miss = files.length - created.length;
+  showToast(`📥 已加入 ${created.length} 個 Cue${miss ? `，${miss} 個沒加入` : ''}${skipped ? `，${skipped} 個不是影音圖片檔` : ''}`, 5000);
+}
+
+// =============================================================================
+// 🔊 聲音輸出：輸出路設定視窗 + 聲音 cue 的聲道 / 送到哪一路
+// =============================================================================
+let lastAudioOutputsJson = null;
+function syncAudioOutputs(force = false) {
+  if (!window.AudioRouter || !projectData) return;
+  const list = Array.isArray(projectData.audioOutputs) ? projectData.audioOutputs : [];
+  const json = JSON.stringify(list);
+  if (!force && json === lastAudioOutputsJson) return;
+  lastAudioOutputsJson = json;
+  AudioRouter.configure(getAudioContext(), list).catch(e => console.warn('[AudioRouter] configure', e));
+}
+if (window.AudioRouter) AudioRouter.setWarn(msg => showToast(msg, 7000));
+
+const audioOutputsModal = document.getElementById('audio-outputs-modal');
+const aoTable = document.getElementById('ao-table');
+const aoStatus = document.getElementById('ao-status');
+let aoDevices = [];
+
+// 讀輸出路設定；create = true 才會在專案裡建立欄位 (沒用到就不寫進專案檔)
+function getProjectOutputs(create = false) {
+  if (!projectData) return [];
+  if (!Array.isArray(projectData.audioOutputs)) {
+    if (!create) return [];
+    projectData.audioOutputs = [];
+  }
+  return projectData.audioOutputs;
+}
+
+function deviceDisplayName(d, i) {
+  return d.label || (d.deviceId === 'default' ? '系統預設' : `聲音裝置 ${i + 1}`);
+}
+
+async function refreshAoDevices() {
+  aoDevices = (await AudioRouter.listDevices()).filter(d => d.deviceId !== 'default' && d.deviceId !== 'communications');
+  const noName = aoDevices.length > 0 && aoDevices.every(d => !d.label);
+  if (aoStatus) aoStatus.textContent = aoDevices.length
+    ? `找到 ${aoDevices.length} 個聲音裝置${noName ? '（沒有名稱，可按「讀取裝置名稱」）' : ''}`
+    : '只看得到系統預設裝置';
+}
+
+function renderAudioOutputs() {
+  if (!aoTable) return;
+  const outs = getProjectOutputs();
+  aoTable.innerHTML = '';
+  if (!outs.length) {
+    aoTable.innerHTML = '<div class="ao-empty">目前沒有開任何一路：所有聲音照舊從系統預設喇叭、立體聲播放。</div>';
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'ao-row ao-head';
+  head.innerHTML = '<div>路</div><div>名稱</div><div>聲音硬體</div><div>送到</div><div>音量 dB</div><div></div>';
+  aoTable.appendChild(head);
+  outs.forEach((o, i) => {
+    const row = document.createElement('div');
+    row.className = 'ao-row';
+    const devOptions = ['<option value="">系統預設裝置</option>']
+      .concat(aoDevices.map((d, j) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(deviceDisplayName(d, j))}</option>`));
+    const known = !o.deviceId || aoDevices.some(d => d.deviceId === o.deviceId);
+    if (!known) devOptions.push(`<option value="${escapeHtml(o.deviceId)}">⚠️ 找不到：${escapeHtml(o.deviceLabel || '之前選的裝置')}</option>`);
+    row.innerHTML = `
+      <div class="ao-idx">${i + 1}</div>
+      <div><input type="text" class="form-input ao-name" value="${escapeHtml(o.name || '')}"></div>
+      <div><select class="form-select ao-dev">${devOptions.join('')}</select></div>
+      <div><select class="form-select ao-ch">
+        <option value="LR">左右兩聲道 (立體)</option>
+        <option value="L">只有左聲道 (L)</option>
+        <option value="R">只有右聲道 (R)</option>
+      </select></div>
+      <div><input type="number" class="form-input ao-gain" min="-60" max="12" step="0.5" value="${Number.isFinite(+o.gainDb) ? +o.gainDb : 0}"></div>
+      <div class="ao-btns">
+        <button class="tool-btn ao-test" title="在這一路放一聲測試音">🔈 測試</button>
+        <button class="tool-btn btn-danger ao-del" title="刪除這一路">✕</button>
+      </div>`;
+    row.querySelector('.ao-dev').value = o.deviceId || '';
+    row.querySelector('.ao-ch').value = o.channel === 'L' || o.channel === 'R' ? o.channel : 'LR';
+    row.querySelector('.ao-name').addEventListener('input', (e) => { o.name = e.target.value; aoChanged(false); });
+    row.querySelector('.ao-dev').addEventListener('change', (e) => {
+      o.deviceId = e.target.value;
+      const d = aoDevices.find(x => x.deviceId === o.deviceId);
+      o.deviceLabel = d ? d.label : '';
+      aoChanged(true);
+    });
+    row.querySelector('.ao-ch').addEventListener('change', (e) => { o.channel = e.target.value; aoChanged(true); });
+    row.querySelector('.ao-gain').addEventListener('change', (e) => {
+      const v = parseFloat(e.target.value);
+      o.gainDb = Number.isFinite(v) ? Math.max(-60, Math.min(12, v)) : 0;
+      e.target.value = String(o.gainDb);
+      aoChanged(true);
+    });
+    row.querySelector('.ao-test').addEventListener('click', async () => {
+      await AudioRouter.configure(getAudioContext(), getProjectOutputs());
+      lastAudioOutputsJson = JSON.stringify(getProjectOutputs());
+      AudioRouter.testTone(o.id);
+    });
+    row.querySelector('.ao-del').addEventListener('click', () => {
+      if (!confirm(`刪除「${o.name || '這一路'}」？送到這一路的聲音會改送第一路。`)) return;
+      outs.splice(outs.indexOf(o), 1);
+      aoChanged(true);
+      renderAudioOutputs();
+    });
+    aoTable.appendChild(row);
+  });
+}
+
+function aoChanged(reconnect) {
+  if (reconnect) syncAudioOutputs();
+  updateInspector();
+}
+
+async function openAudioOutputs() {
+  if (!projectData) { showToast('請先開啟專案'); return; }
+  getAudioContext();
+  audioOutputsModal.style.display = 'flex';
+  await refreshAoDevices();
+  renderAudioOutputs();
+}
+
+function closeAudioOutputs() {
+  audioOutputsModal.style.display = 'none';
+  if (projectData && Array.isArray(projectData.audioOutputs) && !projectData.audioOutputs.length) delete projectData.audioOutputs;
+  syncAudioOutputs();
+  updateInspector();
+}
+
+const btnAudioOutputs = document.getElementById('btn-audio-outputs');
+if (btnAudioOutputs) btnAudioOutputs.addEventListener('click', openAudioOutputs);
+['btn-close-audio-outputs', 'btn-ao-done'].forEach(id => {
+  const b = document.getElementById(id);
+  if (b) b.addEventListener('click', closeAudioOutputs);
+});
+const btnAoAdd = document.getElementById('btn-ao-add');
+if (btnAoAdd) btnAoAdd.addEventListener('click', () => {
+  const outs = getProjectOutputs(true);
+  let n = outs.length + 1;
+  while (outs.some(o => o.id === `bus_${n}`)) n++;
+  outs.push({ id: `bus_${n}`, name: `第 ${outs.length + 1} 路`, deviceId: '', deviceLabel: '', channel: 'LR', gainDb: 0 });
+  aoChanged(true);
+  renderAudioOutputs();
+});
+const btnAoRefresh = document.getElementById('btn-ao-refresh');
+if (btnAoRefresh) btnAoRefresh.addEventListener('click', async () => { await refreshAoDevices(); renderAudioOutputs(); syncAudioOutputs(true); });
+const btnAoLabels = document.getElementById('btn-ao-labels');
+if (btnAoLabels) btnAoLabels.addEventListener('click', async () => {
+  const ok = await AudioRouter.unlockDeviceLabels();
+  await refreshAoDevices();
+  renderAudioOutputs();
+  if (!ok) showToast('讀不到裝置名稱（這台電腦沒有麥克風或沒有允許），裝置還是可以照編號選');
+});
+
+// 屬性面板：聲道 / 送到哪一路
+const rowAudioRoute = document.getElementById('row-audio-route');
+const editCueChannel = document.getElementById('edit-cue-channel');
+const editCueBus = document.getElementById('edit-cue-bus');
+const editCueBusL = document.getElementById('edit-cue-bus-l');
+const editCueBusR = document.getElementById('edit-cue-bus-r');
+const routeBusOne = document.getElementById('route-bus-one');
+const routeBusSplit = document.getElementById('route-bus-split');
+
+function cueHasSoundForRouting(cue) {
+  return !!cue && cueHasSoundFile(cue);
+}
+
+function fillBusSelect(sel, value) {
+  if (!sel) return;
+  const outs = getProjectOutputs();
+  const opts = outs.length
+    ? outs.map((o, i) => `<option value="${escapeHtml(o.id)}">${i + 1}. ${escapeHtml(o.name || '')}</option>`)
+    : ['<option value="">系統預設喇叭</option>'];
+  sel.innerHTML = opts.join('');
+  const has = outs.some(o => o.id === value);
+  sel.value = has ? value : (outs[0] ? outs[0].id : '');
+  sel.disabled = !outs.length;
+  sel.title = outs.length ? '' : '到上方「🔊 聲音輸出」新增輸出路，才能分送到不同硬體';
+}
+
+function updateAudioRouteInspector(cue) {
+  if (!rowAudioRoute) return;
+  const show = currentMode === 'edit' && cueHasSoundForRouting(cue);
+  rowAudioRoute.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  const mode = AudioRouter.channelMode(cue);
+  if (document.activeElement !== editCueChannel) editCueChannel.value = mode;
+  routeBusOne.style.display = mode === 'split' ? 'none' : 'inline-flex';
+  routeBusSplit.style.display = mode === 'split' ? 'inline-flex' : 'none';
+  fillBusSelect(editCueBus, cue.outputBus);
+  fillBusSelect(editCueBusL, cue.outputBusL);
+  fillBusSelect(editCueBusR, cue.outputBusR !== undefined ? cue.outputBusR : cue.outputBusL);
+}
+
+function onRouteFieldChange() {
+  const cue = flatCueList[standbyIndex];
+  if (!cue || !cueHasSoundForRouting(cue)) return;
+  const mode = editCueChannel.value;
+  if (mode === 'stereo') delete cue.audioChannelMode; else cue.audioChannelMode = mode;
+  const outs = getProjectOutputs();
+  const setBus = (key, sel) => {
+    if (!outs.length || !sel) { delete cue[key]; return; }
+    cue[key] = sel.value;
+  };
+  if (mode === 'split') {
+    setBus('outputBusL', editCueBusL);
+    setBus('outputBusR', editCueBusR);
+  } else {
+    setBus('outputBus', editCueBus);
+  }
+  updateAudioRouteInspector(cue);
+  showVolumeInInspector(cue);
+}
+[editCueChannel, editCueBus, editCueBusL, editCueBusR].forEach(sel => {
+  if (sel) sel.addEventListener('change', onRouteFieldChange);
+});
 
 // Initialize
 connectWebSocket();

@@ -388,6 +388,51 @@ async function handleApiRequest(req, res) {
       return res.end(JSON.stringify(result));
     }
 
+    // 拖檔進 Cue 清單：回傳每個檔案相對於素材資料夾的路徑；
+    // 不在素材資料夾裡的檔案，copy = true 時複製到「素材資料夾/拖入的素材」
+    if (url === '/api/media/import' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)).toString('utf-8') || '{}');
+      const paths = Array.isArray(body.paths) ? body.paths : [];
+      const doCopy = body.copy === true;
+      const base = path.resolve(getMediaDir());
+      const results = [];
+      for (const p of paths) {
+        try {
+          if (typeof p !== 'string' || !path.isAbsolute(p) || !fs.existsSync(p) || !fs.statSync(p).isFile()) {
+            results.push(null);
+            continue;
+          }
+          const abs = path.resolve(p);
+          const rel = path.relative(base, abs);
+          if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+            results.push({ inside: true, rel: rel.replace(/\\/g, '/') });
+            continue;
+          }
+          if (!doCopy) {
+            results.push({ inside: false });
+            continue;
+          }
+          const destDir = path.join(base, '拖入的素材');
+          fs.mkdirSync(destDir, { recursive: true });
+          const ext = path.extname(abs);
+          const stem = path.basename(abs, ext);
+          let dest = path.join(destDir, stem + ext);
+          let n = 2;
+          // 同名檔案：一樣大就直接用，不一樣就另取名字
+          while (fs.existsSync(dest) && fs.statSync(dest).size !== fs.statSync(abs).size) {
+            dest = path.join(destDir, `${stem} (${n++})${ext}`);
+          }
+          if (!fs.existsSync(dest)) await fs.promises.copyFile(abs, dest);
+          results.push({ inside: true, copied: true, rel: path.relative(base, dest).replace(/\\/g, '/') });
+        } catch (e) {
+          console.warn('[Import] 無法加入檔案', p, e.message);
+          results.push(null);
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ success: true, results }));
+    }
+
     // 取得目前素材庫根目錄路徑
     if (url === '/api/media-folder' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });

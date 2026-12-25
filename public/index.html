@@ -31,9 +31,9 @@
         <button id="btn-go" class="btn-go" title="按下空白鍵觸發 (Space)">GO</button>
         <button id="btn-enter-go" class="btn-enter-go" title="開啟後，演出模式按 Enter 鍵也會執行 GO">⏎ Enter GO：關</button>
       </div>
-      <button id="btn-stop" class="btn-stop" title="全部停止，游標停留在目前的 Cue (不會跳回第一項)">STOP</button>
+      <button id="btn-stop" class="btn-stop" title="全部停止並黑幕，游標停留在目前的 Cue (不會跳回第一項)；按 GO 才解除黑幕 (Esc)">STOP</button>
       <div class="transport-spacer" aria-hidden="true"></div>
-      <button id="btn-panic" class="btn-panic" title="連按兩次 Esc 全場淡出緊急煞車">PANIC</button>
+      <button id="btn-panic" class="btn-panic" title="全場緊急煞車 (Shift+Esc)">PANIC</button>
     </div>
 
     <!-- 狀態資訊與舞台視窗 -->
@@ -63,6 +63,7 @@
         </div>
       </div>
       <button id="btn-proj-save" class="tool-btn btn-highlight" title="儲存目前專案 (Ctrl+S)">💾 儲存</button>
+      <button id="btn-audio-outputs" class="tool-btn" title="設定聲音輸出：開幾路、每一路送到哪個硬體、左右聲道">🔊 聲音輸出</button>
     </div>
 
     <div class="toolbar-divider"></div>
@@ -71,6 +72,12 @@
       <div class="dropdown" id="menu-add-cue">
         <button type="button" class="tool-btn dropdown-toggle" title="新增 Cue">➕ 新增 Cue ▾</button>
         <div class="dropdown-menu">
+          <div class="dropdown-pos-row" title="新的 Cue 要加在選取的 Cue 上面還是下面 (選第 1 個 + 上面 = 加在最前面)">
+            <span>位置：</span>
+            <button type="button" id="btn-add-pos-above" class="dropdown-pos">⬆ 上面</button>
+            <button type="button" id="btn-add-pos-below" class="dropdown-pos">⬇ 下面</button>
+          </div>
+          <div class="dropdown-sep"></div>
           <button id="btn-add-group" class="dropdown-item tag-group" title="新增群組 (Group Cue)">📁 群組</button>
           <button id="btn-add-audio" class="dropdown-item tag-audio" title="新增聲音 (Sound Cue)">🎵 聲音</button>
           <button id="btn-add-video" class="dropdown-item tag-video" title="新增視訊/影片 (Video Cue)">🎬 視訊</button>
@@ -90,6 +97,9 @@
           <button id="btn-cue-indent" class="dropdown-item" title="縮排移入上一群組">➡️ 縮排</button>
           <button id="btn-cue-outdent" class="dropdown-item" title="凸排移出群組">⬅️ 凸排</button>
           <button id="btn-cue-duplicate" class="dropdown-item" title="複製選取 Cue (Ctrl+D)">📋 複製 <kbd>Ctrl+D</kbd></button>
+          <div class="dropdown-sep"></div>
+          <button id="btn-cue-wrap-mark" class="dropdown-item" title="把選取的 Cue (Shift+點選可選多個) 包成一個只做標記的群組，不影響播放">🏷️ 包成標記群組 <kbd>Shift+點選</kbd></button>
+          <button id="btn-cue-ungroup" class="dropdown-item" title="把選取群組裡的 Cue 拿出來，刪掉這個群組框">📤 解散群組</button>
           <div class="dropdown-sep"></div>
           <button id="btn-cue-delete" class="dropdown-item item-danger" title="刪除選取 Cue (Delete)">🗑️ 刪除 <kbd>Delete</kbd></button>
         </div>
@@ -226,7 +236,8 @@
           • <b>[↑ / ↓]</b> : 移動 Standby 游標<br/>
           • <b>[PageDown]</b> : 下一句台詞字幕<br/>
           • <b>[PageUp]</b> : 上一句字幕 / <b>[ \ ]</b> 黑幕<br/>
-          • <b>[Esc]</b> : 暫停 / 雙擊 Panic<br/>
+          • <b>[Esc]</b> : STOP 全部停止＋黑幕 (按 GO 解除)<br/>
+          • <b>[Shift+Esc]</b> : PANIC 緊急煞車<br/>
           • <b>[雙擊 Cue / 字幕]</b> : 緊急立刻播放
         </div>
       </div>
@@ -291,6 +302,7 @@
           <select id="edit-cue-groupmode" class="form-select">
             <option value="3">3: 同時播放全部子項 (Simultaneous)</option>
             <option value="1">1: 依序播放 (Timeline / Playlist)</option>
+            <option value="mark">🏷️ 只做標記 (不影響播放，裡面的 cue 照常一個一個 GO)</option>
           </select>
         </div>
       </div>
@@ -303,10 +315,28 @@
         </div>
         <div class="form-row volume-row" id="row-cue-volume" style="display: none;">
           <label for="edit-cue-volume">音量:</label>
-          <input type="range" id="edit-cue-volume" class="volume-slider" min="0" max="100" step="1" value="100" title="整段聲音的音量 (0–100%)">
-          <input type="number" id="edit-cue-volume-num" class="form-input volume-num" min="0" max="100" step="1" value="100">
+          <input type="range" id="edit-cue-volume" class="volume-slider" min="0" max="1000" step="1" value="833" title="整段聲音的音量 (拉桿是 dB 刻度，最高 +12 dB = 398%)">
+          <input type="number" id="edit-cue-volume-num" class="form-input volume-num" min="0" max="398" step="1" value="100">
           <span class="unit">%</span>
           <span id="edit-cue-volume-db" class="volume-db">0.0 dB</span>
+        </div>
+        <div class="form-row audio-route-row" id="row-audio-route" style="display: none;">
+          <label for="edit-cue-channel">聲道:</label>
+          <select id="edit-cue-channel" class="form-select" style="width: auto;" title="立體聲照原樣；單聲道把左右混在一起；左右分開可以把左、右聲道各送到不同的輸出路">
+            <option value="stereo">立體聲 (原樣)</option>
+            <option value="mono">單聲道 (Mono)</option>
+            <option value="split">左右分開 (L / R)</option>
+          </select>
+          <span id="route-bus-one" class="route-bus">
+            <label for="edit-cue-bus">送到:</label>
+            <select id="edit-cue-bus" class="form-select route-bus-select"></select>
+          </span>
+          <span id="route-bus-split" class="route-bus" style="display: none;">
+            <label for="edit-cue-bus-l">左 →</label>
+            <select id="edit-cue-bus-l" class="form-select route-bus-select"></select>
+            <label for="edit-cue-bus-r">右 →</label>
+            <select id="edit-cue-bus-r" class="form-select route-bus-select"></select>
+          </span>
         </div>
         <div class="form-row clip-edit-row" id="row-clip-edit" style="display: none;">
           <button id="btn-open-clip-editor" class="tool-btn btn-highlight" title="開啟素材剪輯：音量線、剪頭尾、淡入淡出">✂️ 剪輯 / 音量線…</button>
@@ -382,6 +412,34 @@
       <div class="modal-footer">
         <span id="media-modal-count" style="font-size: 0.8rem; color: #94a3b8;">載入中...</span>
         <button id="btn-cancel-media-modal" class="tool-btn">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 聲音輸出設定 (Audio Outputs)：混音器分軌的概念，使用者決定開幾路 -->
+  <div class="modal-backdrop" id="audio-outputs-modal" style="display: none;">
+    <div class="modal-dialog" style="max-width: 860px;">
+      <div class="modal-header">
+        <h3>🔊 聲音輸出 (Outputs)</h3>
+        <button id="btn-close-audio-outputs" class="modal-close">&times;</button>
+      </div>
+      <div class="modal-body" style="gap: 10px;">
+        <div class="ao-help">
+          每一「路」就像混音器的一軌：選一個聲音硬體，並選送到它的左右兩聲道、只有左聲道或只有右聲道。
+          聲音 Cue 再到屬性面板選「立體聲 / 單聲道 / 左右分開」和要送到哪一路。
+          沒有開任何一路時，全部照舊從系統預設喇叭出聲。設定存在專案檔裡。
+        </div>
+        <div class="ao-table" id="ao-table"></div>
+        <div class="ao-actions">
+          <button id="btn-ao-add" class="tool-btn btn-highlight">➕ 新增一路</button>
+          <button id="btn-ao-refresh" class="tool-btn" title="重新讀取電腦上的聲音裝置">🔄 重新讀取裝置</button>
+          <button id="btn-ao-labels" class="tool-btn" title="裝置沒有名稱時按這裡 (電腦可能會問一次麥克風權限，只用來讀名稱)">🏷️ 讀取裝置名稱</button>
+          <span id="ao-status" class="ao-status"></span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span style="font-size: 0.78rem; color: #94a3b8;">改完記得按 💾 儲存</span>
+        <button id="btn-ao-done" class="tool-btn btn-highlight">✅ 完成</button>
       </div>
     </div>
   </div>
@@ -471,8 +529,8 @@
           <div class="clip-field-group">
             <div class="inspector-title">主音量</div>
             <div class="form-row volume-row">
-              <input type="range" id="clip-volume" class="volume-slider" min="0" max="100" step="1" value="100">
-              <input type="number" id="clip-volume-num" class="form-input volume-num" min="0" max="100" step="1" value="100">
+              <input type="range" id="clip-volume" class="volume-slider" min="0" max="1000" step="1" value="833" title="主音量 (拉桿是 dB 刻度，最高 +12 dB)">
+              <input type="number" id="clip-volume-num" class="form-input volume-num" min="0" max="398" step="1" value="100">
               <span class="unit">%</span>
               <span id="clip-volume-db" class="volume-db">0.0 dB</span>
             </div>
@@ -512,7 +570,7 @@
             </div>
             <div class="form-row">
               <label for="clip-point-level">音量:</label>
-              <input type="number" id="clip-point-level" class="form-input" min="0" max="200" step="1" value="100" disabled>
+              <input type="number" id="clip-point-level" class="form-input" min="0" max="398" step="1" value="100" disabled>
               <span class="unit">%</span>
               <button id="clip-point-delete" class="tool-btn btn-danger" disabled title="刪除選取的音量點">刪除點</button>
             </div>
@@ -537,6 +595,7 @@
   <div id="toast" class="toast"></div>
 
   <script src="/clip-gain.js"></script>
+  <script src="/audio-router.js"></script>
   <script src="/app.js"></script>
   <script src="/clip-editor.js"></script>
 </body>

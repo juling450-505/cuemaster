@@ -1,7 +1,7 @@
 // =============================================================================
 // 素材剪輯視窗 (Clip Editor)
 // 專案編輯模式：選一個聲音/視訊 cue，按「✂️ 剪輯 / 音量線…」打開。
-//   - 波形上畫音量線：點一下新增點、拖曳調整、雙擊刪除 (0–200%)
+//   - 波形上畫音量線：點一下新增點、拖曳調整、雙擊刪除 (0–398%，最高 +12 dB)
 //   - 拖曳橘色邊線剪掉頭尾 (trimStart / trimEnd)
 //   - 聲音淡入 / 淡出秒數、主音量
 //   - 播放預覽會照剪輯結果播，調整時立刻聽到
@@ -90,7 +90,7 @@
     setField('trimEnd', t, false);
   }
   function setVolume(pct) {
-    const v = Math.min(100, Math.max(0, Math.round(pct)));
+    const v = Math.min(CueClip.MAX_GAIN_PCT, Math.max(0, Math.round(pct)));
     if (Number.isFinite(v)) cue.volume = v;
   }
 
@@ -143,7 +143,7 @@
     if (!cue) return;
     const e = edit();
     const pct = Math.round(e.volume * 100);
-    setIfIdle(volRange, String(pct));
+    setIfIdle(volRange, String(CueClip.pctToSlider(pct)));
     setIfIdle(volNum, String(pct));
     if (volDb) volDb.textContent = typeof volumeToDbText === 'function' ? volumeToDbText(pct) : '';
     setIfIdle(trimStartIn, String(e.trimStart));
@@ -183,8 +183,8 @@
     });
     input.addEventListener('change', () => { if (cue) { input.blur(); refreshFields(); } });
   }
-  bindNumber(volRange, v => { setVolume(v); if (volNum) volNum.value = String(Math.round(v)); });
-  bindNumber(volNum, v => { setVolume(v); if (volRange) volRange.value = String(Math.round(v)); });
+  bindNumber(volRange, v => { const pct = CueClip.sliderToPct(v); setVolume(pct); if (volNum) volNum.value = String(Math.round(pct)); });
+  bindNumber(volNum, v => { setVolume(v); if (volRange) volRange.value = String(CueClip.pctToSlider(v)); });
   bindNumber(trimStartIn, v => setTrimStart(v));
   bindNumber(trimEndIn, v => setTrimEnd(v));
   bindNumber(fadeInIn, v => setField('clipFadeIn', round(Math.max(0, v), 2), !(v > 0)));
@@ -230,9 +230,11 @@
     const t = ((x - PAD_X) / (canvasWidth() - 2 * PAD_X)) * viewDur();
     return Math.min(viewDur(), Math.max(0, t));
   }
-  function yOfV(v) { return waveBottom() - (v / CueClip.ENVELOPE_MAX) * (waveBottom() - WAVE_TOP); }
+  // 縱軸用開根號刻度，100% 大約在一半高度，最上面是 +12 dB
+  function yOfV(v) { return waveBottom() - Math.sqrt(Math.max(0, v) / CueClip.ENVELOPE_MAX) * (waveBottom() - WAVE_TOP); }
   function vOfY(y) {
-    const v = ((waveBottom() - y) / (waveBottom() - WAVE_TOP)) * CueClip.ENVELOPE_MAX;
+    const r = Math.min(1, Math.max(0, (waveBottom() - y) / (waveBottom() - WAVE_TOP)));
+    const v = r * r * CueClip.ENVELOPE_MAX;
     return Math.min(CueClip.ENVELOPE_MAX, Math.max(0, v));
   }
 
@@ -299,7 +301,8 @@
     g.fillStyle = '#94a3b8';
     g.font = '11px sans-serif';
     g.fillText('100%', 2, yOfV(100) - 3);
-    g.fillText('200%', 2, WAVE_TOP + 9);
+    g.fillText('+12 dB', 2, WAVE_TOP + 9);
+    g.fillText('+6 dB', 2, yOfV(200) - 3);
     g.fillText('0%', 2, wb - 2);
 
     // 實際音量 (主音量 × 音量線 × 淡入淡出)：青色細線

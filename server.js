@@ -177,6 +177,9 @@ function loadInitialSubtitleScript() {
 }
 
 // 字幕狀態快取 (用於新端點即時無縫同步)
+// STOP 黑幕狀態 (按 GO 才解除)
+let stageBlackout = false;
+
 let currentSubtitleState = {
   script: loadInitialSubtitleScript(),
   currentIndex: -1,
@@ -202,6 +205,8 @@ wss.on('connection', (ws, req) => {
           console.log('[WS] Stage Screen connected');
           // 若目前有正在亮起的字幕，立即補發給新連線的舞台螢幕
           ws.send(JSON.stringify({ type: 'SUBTITLE_ENABLE', enabled: currentSubtitleState.enabled }));
+          // STOP 後的黑幕：舞台視窗重開或斷線重連時也維持黑幕
+          if (stageBlackout) ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: true }));
           if (currentSubtitleState.enabled && currentSubtitleState.isVisible && currentSubtitleState.currentIndex >= 0) {
             const curLine = currentSubtitleState.script[currentSubtitleState.currentIndex];
             if (curLine) {
@@ -331,6 +336,10 @@ wss.on('connection', (ws, req) => {
 
       if (data.type === 'SUBTITLE_STYLE') {
         currentSubtitleState.style = Object.assign(currentSubtitleState.style, data);
+      }
+
+      if (data.type === 'STAGE_BLACKOUT') {
+        stageBlackout = data.on === true;
       }
 
       if (data.type === 'STAGE_PANIC') {

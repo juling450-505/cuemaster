@@ -2,20 +2,21 @@
 // 素材剪輯共用模組 (控制台 app.js、剪輯視窗 clip-editor.js、舞台 stage.js 共用)
 //
 // 每個聲音/視訊 cue 可以有這些選填欄位 (沒寫就是不剪、不調)：
-//   volume         整段主音量 0–100 (%)，預設 100
+//   volume         整段主音量 0–398 (%)，預設 100 (398% ≈ +12 dB)
 //   trimStart      從檔案第幾秒開始播 (剪掉開頭)，預設 0
 //   trimEnd        播到檔案第幾秒停 (剪掉結尾)，0 或沒寫 = 播到檔案結束
 //   clipFadeIn     開始時聲音淡入秒數
 //   clipFadeOut    結束時聲音淡出秒數
-//   volumeEnvelope 音量線：[{ t: 檔案時間(秒), v: 0–200 (%) }, ...]
+//   volumeEnvelope 音量線：[{ t: 檔案時間(秒), v: 0–398 (%) }, ...]
 //                  點跟點之間直線變化；第一點之前、最後一點之後維持該點音量
 //
-// 實際音量 = 主音量 × 音量線 × 頭尾淡入淡出 × 淡化 cue 的音量
+// 實際音量 = 主音量 × 音量線 × 頭尾淡入淡出 × 淡化 cue 的音量 (合計最多 +12 dB)
 // 淡化 cue 仍然照舊改 element.volume，這裡把 element.volume 接管成
 // 「淡化音量」，所以原本的淡化程式碼不用改。
 // =============================================================================
 (function (global) {
-  const ENVELOPE_MAX = 200; // 音量線最高 200% (約 +6 dB)
+  const MAX_GAIN_PCT = 398; // 最高 +12 dB (10^(12/20) ≈ 3.98)
+  const ENVELOPE_MAX = MAX_GAIN_PCT; // 音量線最高 +12 dB
   const TICK_MS = 40;
 
   function num(v, d) {
@@ -41,7 +42,7 @@
     let trimEnd = num(c.trimEnd, 0);
     trimEnd = trimEnd > trimStart ? trimEnd : 0;
     return {
-      volume: clamp(num(c.volume, 100), 0, 100) / 100,
+      volume: clamp(num(c.volume, 100), 0, MAX_GAIN_PCT) / 100,
       trimStart,
       trimEnd, // 0 = 到檔案結束
       fadeIn: Math.max(0, num(c.clipFadeIn, 0)),
@@ -95,7 +96,7 @@
 
   // 剪輯設定在 t 秒的音量 (不含淡化 cue)
   function clipGainAt(edit, t, fileDuration) {
-    return edit.volume * envelopeAt(edit.envelope, t) * fadeFactorAt(edit, t, fileDuration);
+    return Math.min(MAX_GAIN_PCT / 100, edit.volume * envelopeAt(edit.envelope, t) * fadeFactorAt(edit, t, fileDuration));
   }
 
   // 有沒有超過 100% 的地方 (要用電腦的音效引擎才放得大)
@@ -130,6 +131,8 @@
   // editSource：剪輯設定物件，或每次呼叫都回傳最新設定的函式 (調整時正在播的聲音立刻跟著變)
   // opts.audioCtx：需要放大超過 100% 時用的 AudioContext (沒有或還沒啟動就最多 100%)
   // opts.onTrimEnd：播到剪輯結尾時呼叫 (元素也會收到 ended 事件)
+  // opts.route：要改聲道/換輸出裝置時給一個函式 route(gainNode)，由它把聲音接到輸出；
+  //             有 route 就一定接音效引擎 (沒有就照舊：超過 100% 才接，接到預設喇叭)
   function attachClipEdit(el, editSource, opts = {}) {
     if (!el) return null;
     detachClipEdit(el);
@@ -182,12 +185,19 @@
     // 超過 100% 才接上音效引擎 (只在已經啟動的情況下，避免沒聲音)
     const edit0 = getEdit() || getClipEdit(null);
     const ctx = opts.audioCtx;
-    if (!st.gain && needsBoost(edit0) && ctx && ctx.state === 'running' && typeof ctx.createMediaElementSource === 'function') {
+    const wantRoute = typeof opts.route === 'function';
+    const ctxOk = ctx && typeof ctx.createMediaElementSource === 'function' &&
+      (wantRoute ? ctx.state !== 'closed' : ctx.state === 'running');
+    if (!st.gain && (needsBoost(edit0) || wantRoute) && ctxOk) {
       try {
         const srcNode = ctx.createMediaElementSource(el);
         const gainNode = ctx.createGain();
         srcNode.connect(gainNode);
-        gainNode.connect(ctx.destination);
+        let routed = false;
+        if (wantRoute) {
+          try { routed = opts.route(gainNode) !== false; } catch (err) { console.warn('[Clip] 聲音輸出設定失敗，改用預設喇叭：', err); }
+        }
+        if (!routed) gainNode.connect(ctx.destination);
         st.gain = gainNode;
         st.ctx = ctx;
       } catch (e) {
@@ -225,7 +235,25 @@
     return st;
   }
 
+  // 音量拉桿用 dB 刻度：0 = 靜音，其餘 -60 dB ～ +12 dB (拉桿位置 0–1000)
+  const SLIDER_MIN_DB = -60;
+  const SLIDER_MAX_DB = 12;
+  function pctToSlider(pct) {
+    if (!(pct > 0)) return 0;
+    const db = 20 * Math.log10(pct / 100);
+    return Math.round(clamp((db - SLIDER_MIN_DB) / (SLIDER_MAX_DB - SLIDER_MIN_DB), 0, 1) * 1000);
+  }
+  function sliderToPct(pos) {
+    const p = clamp(num(pos, 0), 0, 1000) / 1000;
+    if (p <= 0) return 0;
+    const db = SLIDER_MIN_DB + p * (SLIDER_MAX_DB - SLIDER_MIN_DB);
+    return Math.min(MAX_GAIN_PCT, 100 * Math.pow(10, db / 20));
+  }
+
   global.CueClip = {
+    MAX_GAIN_PCT,
+    pctToSlider,
+    sliderToPct,
     ENVELOPE_MAX,
     getClipEdit,
     hasClipEdit,

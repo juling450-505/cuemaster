@@ -16,6 +16,16 @@
       overflow: hidden;
       cursor: none; /* 隱藏滑鼠游標 */
     }
+    /* STOP 後的黑幕：蓋住所有畫面與字幕，按 GO 才拿掉 */
+    #stage-blackout {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      z-index: 100000;
+      display: none;
+      pointer-events: none;
+    }
+    #stage-blackout.on { display: block; }
     #stage-container {
       position: relative;
       width: 100%;
@@ -203,5 +213,6 @@
 
   <script src="/clip-gain.js"></script>
   <script src="/stage.js"></script>
+  <div id="stage-blackout"></div>
 </body>
 </html>

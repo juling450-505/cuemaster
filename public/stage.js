@@ -71,6 +71,10 @@ function handleStageCommand(msg) {
       panicStop();
       break;
 
+    case 'STAGE_BLACKOUT':
+      setBlackout(msg.on === true);
+      break;
+
     case 'SUBTITLE_SHOW':
       showSubtitle(msg);
       break;
@@ -389,6 +393,12 @@ function stopAllMedia(fadeDuration = 0) {
     if (!l.revealed) destroyLayer(l);
     else fadeOutLayer(l, fadeDuration > 0 ? fadeDuration : 0);
   });
+}
+
+function setBlackout(on) {
+  const el = document.getElementById('stage-blackout');
+  if (on) mediaLayers.slice().forEach(destroyLayer); // 黑幕時把畫面和影片聲音都清掉
+  if (el) el.classList.toggle('on', on);
 }
 
 function panicStop() {

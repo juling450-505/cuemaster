@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, dialog, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -169,6 +169,9 @@ function startInternalServer() {
     return [];
   }
 
+  // STOP 黑幕狀態 (按 GO 才解除)
+  let stageBlackout = false;
+
   let currentSubtitleState = {
     script: loadInitialSubtitleScript(),
     currentIndex: -1,
@@ -190,6 +193,7 @@ function startInternalServer() {
           if (d.role === 'stage') {
             stageClients.add(ws);
             ws.send(JSON.stringify({ type: 'SUBTITLE_ENABLE', enabled: currentSubtitleState.enabled }));
+            if (stageBlackout) ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: true }));
             if (currentSubtitleState.enabled && currentSubtitleState.isVisible && currentSubtitleState.currentIndex >= 0) {
               const curLine = currentSubtitleState.script[currentSubtitleState.currentIndex];
               if (curLine) {
@@ -320,6 +324,10 @@ function startInternalServer() {
           }
         }
 
+        if (d.type === 'STAGE_BLACKOUT') {
+          stageBlackout = d.on === true;
+        }
+
         if (d.type === 'SUBTITLE_CLEAR' || d.type === 'STAGE_PANIC') {
           currentSubtitleState.isVisible = false;
         }
@@ -423,7 +431,19 @@ function createStageWindow() {
   return { success: true, isExternal: !!externalDisplay, alreadyOpen: false };
 }
 
+// 聲音輸出要列出、指定電腦上的聲音裝置 (enumerateDevices / setSinkId)：
+// 程式自己的本機頁面照 Electron 預設全部允許 (明確寫出來，裝置清單才看得到)；其他網址不允許
+function allowLocalMediaPermissions() {
+  const isLocal = (origin) => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(String(origin || ''));
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => isLocal(origin));
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const origin = (details && (details.requestingUrl || details.securityOrigin)) || (wc && wc.getURL());
+    callback(isLocal(origin));
+  });
+}
+
 app.whenReady().then(() => {
+  allowLocalMediaPermissions();
   startInternalServer();
   createMainWindow();
 
