@@ -408,6 +408,8 @@ function connectWebSocket() {
     console.log('[Control] WebSocket connected');
     ws.send(JSON.stringify({ type: 'REGISTER', role: 'control' }));
     sendSubtitleSwitchState();
+    // 清掉舊版留下的黑幕 (以前 STOP 會鎖黑幕，重開程式後可能卡住)
+    ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: false }));
   };
 
   ws.onmessage = (event) => {
@@ -511,8 +513,15 @@ async function syncMediaFolderFromProject() {
   const jsonDir = projectFilePath ? projectFilePath.replace(/[\\/][^\\/]*$/, '') : '';
   const wanted = (projectData.mediaBasePath || '').trim();
   const candidates = [];
-  if (jsonDir) candidates.push(jsonDir);
+  // json 放在 media 裡 (跟 V cue、S cue 同層) 就直接用；json 在 media 外面一層也找得到
+  if (jsonDir) {
+    candidates.push(jsonDir);
+    candidates.push(jsonDir + (jsonDir.includes('\\') ? '\\' : '/') + 'media');
+  }
   if (wanted && wanted !== jsonDir) candidates.push(wanted);
+  if (!jsonDir) {
+    console.warn('[Media] 拿不到專案檔所在的資料夾，改用上次的素材資料夾');
+  }
 
   let firstOk = null;
   for (const folder of candidates) {
@@ -550,7 +559,8 @@ async function checkMissingMedia() {
     });
     if (missing.length) {
       console.warn('[Media] 找不到的素材：', missing);
-      showToast(`⚠️ 素材資料夾「${data.folder}」裡找不到 ${missing.length} 個檔案，例如：${missing[0]}。請按「📁 素材資料夾」選放 S_聲音cue 和 V_視覺cue 的那一層。`, 10000);
+      const eg = missing.slice(0, 3).join('、');
+      showToast(`⚠️ 素材資料夾「${data.folder}」裡少了 ${missing.length} 個檔案：${eg}${missing.length > 3 ? ' 等' : ''}。檔名要跟 json 裡的一樣；資料夾不對的話，按「📁 素材資料夾」選放 V cue 和 S cue 的那一層。`, 12000);
     } else {
       showToast(`✅ 素材都找到了（${data.folder}）`);
     }
@@ -963,21 +973,11 @@ function findFollowChain() {
 
 async function updateChainTotal() {
   const seq = ++chainTotalSeq;
-  let pill = document.getElementById('chain-total-pill');
+  // 上方不再顯示連播總長的提示 (她說不要)；只在各列的長度欄填上實際長度
+  const oldPill = document.getElementById('chain-total-pill');
+  if (oldPill) oldPill.remove();
   const chain = findFollowChain();
-  if (!chain) { if (pill) pill.style.display = 'none'; return; }
-  if (!pill) {
-    const host = document.querySelector('.status-info');
-    if (!host) return;
-    pill = document.createElement('div');
-    pill.id = 'chain-total-pill';
-    pill.className = 'status-pill';
-    host.insertBefore(pill, host.firstChild);
-  }
-  const first = chain[1], last = chain[chain.length - 1];
-  const label = `#${first.number || ''}–#${last.number || ''}`;
-  pill.style.display = '';
-  pill.textContent = `⏱ 連播 ${label} 計算中…`;
+  if (!chain) return;
 
   const lengths = await Promise.all(chain.map(c => {
     const d = getFollowDriver(c);
@@ -985,20 +985,12 @@ async function updateChainTotal() {
   }));
   if (seq !== chainTotalSeq) return;
 
-  const lines = [];
-  let total = 0, missing = 0;
   chain.forEach((c, i) => {
     const len = lengths[i];
     const row = c._rowEl;
     const times = row ? row.querySelectorAll('.cue-time') : [];
     if (times.length >= 2 && !(c.duration > 0)) times[1].textContent = len === null ? '?' : formatLength(len);
-    if (i === 0) return; // 頭一個是「播完才開始連播」的那一個，不算進總長
-    if (len === null) missing++;
-    else total += len;
-    lines.push(`#${c.number || ''} ${c.name || ''}：${len === null ? '讀不到長度' : formatLength(len)}`);
   });
-  pill.textContent = `⏱ 連播 ${label} 共 ${formatLength(total)}${missing ? `（${missing} 支讀不到長度）` : ''}`;
-  pill.title = lines.join('\n');
 }
 
 // Update single cue row UI without full list rebuild
@@ -1378,10 +1370,67 @@ btnProjNew.addEventListener('click', () => {
 });
 
 // Open Project (via hidden file input)
-btnProjOpen.addEventListener('click', () => {
+btnProjOpen.addEventListener('click', async () => {
+  // Cue Master 程式裡：用系統開檔視窗，一定拿得到 json 所在的資料夾
+  if (window.cueMasterNative && typeof window.cueMasterNative.openProjectFile === 'function') {
+    try {
+      const r = await window.cueMasterNative.openProjectFile();
+      if (!r || r.canceled) return;
+      if (r.error) { showToast(`讀不到專案檔：${r.error}`); return; }
+      if (r.text !== null && r.text !== undefined) {
+        await loadJsonProjectText(r.text, r.path, r.name);
+        return;
+      }
+      if (r.base64) {
+        const bin = Uint8Array.from(atob(r.base64), ch => ch.charCodeAt(0));
+        await importQlab5Body(new Blob([bin]), r.name);
+        return;
+      }
+    } catch (e) {
+      console.warn('native open failed, falling back', e);
+    }
+  }
   fileInputProject.value = '';
   fileInputProject.click();
 });
+
+async function importQlab5Body(body, name) {
+  try {
+    const res = await fetch('/api/project/import-qlab', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body
+    });
+    const result = await res.json();
+    if (result.success) {
+      projectData = result.project;
+      projectFilePath = '';
+      projectTitle.textContent = projectData.title;
+      hideProjectLauncher();
+      buildCueList(false);
+      showToast(`🎉 成功匯入 QLab 5 專案: ${name}`);
+    } else {
+      showToast(`匯入 QLab 5 失敗: ${result.error}`);
+    }
+  } catch (err) {
+    showToast(`匯入 QLab 5 失敗: ${err.message}`);
+  }
+}
+
+async function loadJsonProjectText(text, filePath, name) {
+  try {
+    projectData = JSON.parse(text);
+  } catch (err) {
+    showToast(`解析專案檔失敗: ${err.message}`);
+    return;
+  }
+  projectFilePath = filePath || '';
+  projectTitle.textContent = projectData.title || name;
+  hideProjectLauncher();
+  buildCueList(false);
+  showToast(`🎉 成功載入專案: ${name}`);
+  await syncMediaFolderFromProject();
+}
 
 fileInputProject.addEventListener('change', async (e) => {
   const file = e.target.files[0];
@@ -1391,41 +1440,11 @@ fileInputProject.addEventListener('change', async (e) => {
   showToast(`⏳ 正在載入: ${file.name}...`);
 
   if (fileName.endsWith('.qlab5')) {
-    // Binary QLab 5 file -> upload to import endpoint
-    try {
-      const res = await fetch('/api/project/import-qlab', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file
-      });
-      const result = await res.json();
-      if (result.success) {
-        projectData = result.project;
-        projectFilePath = '';
-        projectTitle.textContent = projectData.title;
-        hideProjectLauncher();
-        buildCueList(false);
-        showToast(`🎉 成功匯入 QLab 5 專案: ${file.name}`);
-      } else {
-        showToast(`匯入 QLab 5 失敗: ${result.error}`);
-      }
-    } catch (err) {
-      showToast(`匯入 QLab 5 失敗: ${err.message}`);
-    }
+    await importQlab5Body(file, file.name);
   } else if (fileName.endsWith('.json') || fileName.endsWith('.cuemaster')) {
-    // JSON / CueMaster Project
-    try {
-      const text = await file.text();
-      projectData = JSON.parse(text);
-      projectFilePath = (window.cueMasterNative && window.cueMasterNative.getPathForFile(file)) || '';
-      projectTitle.textContent = projectData.title || file.name;
-      hideProjectLauncher();
-      buildCueList(false);
-      showToast(`🎉 成功載入專案: ${file.name}`);
-      await syncMediaFolderFromProject();
-    } catch (err) {
-      showToast(`解析專案檔失敗: ${err.message}`);
-    }
+    const text = await file.text();
+    const p = (window.cueMasterNative && window.cueMasterNative.getPathForFile(file)) || '';
+    await loadJsonProjectText(text, p, file.name);
   } else {
     showToast('不支援的檔案格式，請選擇 .qlab5, .cuemaster 或 .json');
   }
@@ -2493,14 +2512,13 @@ function stopAndReset() {
     }
   });
 
-  // 演出模式：舞台黑幕，直到再按 GO
-  if (currentMode === 'show') setStageBlackout(true);
+  // 回到原本的做法：STOP 把畫面和聲音都停掉，舞台自然就是黑的；
+  // 不再鎖黑幕，之後按 GO、雙擊 cue、試聽等任何動作都直接播
+  liftStageBlackout(true);
 
   // 停在原本的位置，不跳回第一項
   const here = flatCueList[standbyIndex];
-  const bo = currentMode === 'show' ? '＋黑幕' : '';
-  const boTip = currentMode === 'show' ? '（按 GO 解除黑幕）' : '';
-  showToast(here ? `⏹️ 全部停止${bo}，停在 ${here.number ? '#' + here.number + ' ' : ''}${here.name || ''}${boTip}` : `⏹️ 全部停止${bo}${boTip}`);
+  showToast(here ? `⏹️ 全部停止，停在 ${here.number ? '#' + here.number + ' ' : ''}${here.name || ''}` : '⏹️ 全部停止');
 }
 
 function triggerGo() {
@@ -3142,7 +3160,7 @@ if (panelSubBlankBtn) panelSubBlankBtn.addEventListener('click', mainSubToggleBl
 if (panelSubBackBtn) panelSubBackBtn.addEventListener('click', mainSubBack);
 
 // =============================================================================
-// ⬛ STOP 黑幕：按 STOP (或 Esc) 舞台立刻全黑，直到再按 GO (或雙擊 cue 緊急播放)
+// ⬛ 舊版的「STOP 黑幕鎖」已拿掉；這裡只負責把舞台上可能殘留的黑幕清掉
 // =============================================================================
 let stageBlackoutOn = false;
 function setStageBlackout(on) {
@@ -3162,8 +3180,8 @@ function setStageBlackout(on) {
   }
   pill.style.display = stageBlackoutOn ? '' : 'none';
 }
-function liftStageBlackout() {
-  if (stageBlackoutOn) setStageBlackout(false);
+function liftStageBlackout(force) {
+  if (stageBlackoutOn || force) setStageBlackout(false);
 }
 
 // =============================================================================

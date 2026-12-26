@@ -205,9 +205,7 @@ wss.on('connection', (ws, req) => {
           console.log('[WS] Stage Screen connected');
           // 若目前有正在亮起的字幕，立即補發給新連線的舞台螢幕
           ws.send(JSON.stringify({ type: 'SUBTITLE_ENABLE', enabled: currentSubtitleState.enabled }));
-          // STOP 後的黑幕：舞台視窗重開或斷線重連時也維持黑幕
-          if (stageBlackout) ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: true }));
-          if (currentSubtitleState.enabled && currentSubtitleState.isVisible && currentSubtitleState.currentIndex >= 0) {
+                    if (currentSubtitleState.enabled && currentSubtitleState.isVisible && currentSubtitleState.currentIndex >= 0) {
             const curLine = currentSubtitleState.script[currentSubtitleState.currentIndex];
             if (curLine) {
               ws.send(JSON.stringify({
@@ -339,7 +337,7 @@ wss.on('connection', (ws, req) => {
       }
 
       if (data.type === 'STAGE_BLACKOUT') {
-        stageBlackout = data.on === true;
+        stageBlackout = false; // 不再記住黑幕，舞台重開時不會卡黑
       }
 
       if (data.type === 'STAGE_PANIC') {

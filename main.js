@@ -48,6 +48,34 @@ setFolderPicker(async () => {
 // 註冊 Electron 原生舞台視窗副螢幕智慧偵測開啟器
 setStageWindowOpener(() => createStageWindow());
 
+// 用系統的開檔視窗開專案檔：一定拿得到 json 的完整路徑，素材資料夾就能自動用 json 所在的那層
+ipcMain.handle('open-project-file', async () => {
+  const win = mainWindow || BrowserWindow.getFocusedWindow();
+  const res = await dialog.showOpenDialog(win, {
+    title: '開啟專案檔',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Cue Master 專案', extensions: ['json', 'cuemaster', 'qlab5'] },
+      { name: '所有檔案', extensions: ['*'] }
+    ]
+  });
+  if (res.canceled || !res.filePaths || !res.filePaths.length) return { canceled: true };
+  const filePath = res.filePaths[0];
+  try {
+    const buf = fs.readFileSync(filePath);
+    const isQlab = /\.qlab5$/i.test(filePath);
+    return {
+      canceled: false,
+      path: filePath,
+      name: path.basename(filePath),
+      text: isQlab ? null : buf.toString('utf-8'),
+      base64: isQlab ? buf.toString('base64') : null
+    };
+  } catch (e) {
+    return { canceled: false, error: e.message, path: filePath, name: path.basename(filePath) };
+  }
+});
+
 function startInternalServer() {
   server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split('?')[0]);
@@ -193,7 +221,6 @@ function startInternalServer() {
           if (d.role === 'stage') {
             stageClients.add(ws);
             ws.send(JSON.stringify({ type: 'SUBTITLE_ENABLE', enabled: currentSubtitleState.enabled }));
-            if (stageBlackout) ws.send(JSON.stringify({ type: 'STAGE_BLACKOUT', on: true }));
             if (currentSubtitleState.enabled && currentSubtitleState.isVisible && currentSubtitleState.currentIndex >= 0) {
               const curLine = currentSubtitleState.script[currentSubtitleState.currentIndex];
               if (curLine) {
@@ -325,7 +352,7 @@ function startInternalServer() {
         }
 
         if (d.type === 'STAGE_BLACKOUT') {
-          stageBlackout = d.on === true;
+          stageBlackout = false; // 不再記住黑幕，舞台重開時不會卡黑
         }
 
         if (d.type === 'SUBTITLE_CLEAR' || d.type === 'STAGE_PANIC') {
