@@ -1302,26 +1302,6 @@ body.subtitles-off .run-show-sub-panel {
   display: none !important;
 }
 
-/* ⏎ Enter GO 選項按鈕 */
-/* GO 下方的小開關 (第三輪：從 STOP 旁移到 GO 正下方) */
-.btn-enter-go {
-  background: #1f2937;
-  color: #94a3b8;
-  border: 1px dashed #475569;
-  font-weight: 600;
-  font-size: 0.66rem;
-  padding: 1px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  white-space: nowrap;
-  line-height: 1.4;
-}
-.btn-enter-go.on {
-  background: #14532d;
-  color: #bbf7d0;
-  border: 1px solid #22c55e;
-}
-
 /* 聲音 cue 音量控制軸 */
 .volume-row { gap: 8px; }
 .volume-slider { flex: 1; min-width: 140px; accent-color: #3b82f6; cursor: pointer; }
@@ -1368,14 +1348,13 @@ footer.inspector.all-panels-closed .btn-restore-panels { margin-bottom: 0; }
    第三輪修正
    ========================================================================= */
 
-/* 傳輸列：GO 與 Enter GO 疊在一起；STOP 緊貼 GO；PANIC 隔開 */
+/* 傳輸列：STOP 緊貼 GO；PANIC 隔開 */
 .go-stack {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 3px;
 }
-.go-stack .btn-go { padding: 4px 30px; }
 .transport-controls { gap: 8px; }
 .transport-spacer {
   width: 56px;
@@ -1510,31 +1489,31 @@ footer.inspector.collapsed .inspector-bar { margin-bottom: 0; }
 .clip-footer-left { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* =============================================================================
-   群組外框：每個群組 (連同裡面的 cue) 用明顯的框包起來
+   群組外框：細線、不上底色；一般群組往內縮一層，標記群組在外層用虛線大框
+   顏色可在屬性面板選 (cue.groupColor → --box-color)
    ============================================================================= */
 .cue-group-box {
-  border: 2px solid rgba(245, 158, 11, 0.85);
-  border-radius: 6px;
-  margin: 3px 0;
-  background: rgba(245, 158, 11, 0.04);
+  --box-color: #d97706;
+  border: 1px solid var(--box-color);
+  border-radius: 5px;
+  margin: 2px 0;
+  background: transparent;
 }
-.cue-group-box > .cue-row.group-head {
-  background-color: rgba(245, 158, 11, 0.14);
-  font-weight: 600;
-}
-.cue-group-box > .cue-row.group-head.standby { background-color: var(--bg-standby); }
+.cue-group-box > .cue-row.group-head { font-weight: 600; }
+.cue-group-box > .cue-row.group-head .cue-name-text { color: var(--box-color); }
 .cue-group-box > .cue-row:last-child { border-bottom: none; }
-/* 只做標記的群組：虛線框、另一個顏色 */
 .cue-group-box.mark {
-  --mark-color: #e879f9;
-  border: 2px dashed var(--mark-color);
-  background: rgba(232, 121, 249, 0.04);
+  --box-color: #d946ef;
+  border: 2px dashed var(--box-color);
+  border-radius: 7px;
+  margin: 5px 0;
 }
-.cue-group-box.mark > .cue-row.group-head { background-color: rgba(232, 121, 249, 0.14); }
-.cue-group-box.mark > .cue-row.group-head.standby { background-color: var(--bg-standby); }
+.cue-group-box.mark > .cue-row.group-head { font-size: 0.92rem; }
 .cue-group-box.mark.collapsed > .cue-row:not(.group-head),
 .cue-group-box.mark.collapsed > .cue-group-box { display: none; }
-.cue-tag.mark { background: rgba(232, 121, 249, 0.2); color: #f0abfc; border: 1px solid rgba(232, 121, 249, 0.5); }
+.cue-tag.mark { background: rgba(217, 70, 239, 0.18); color: #f0abfc; border: 1px solid rgba(217, 70, 239, 0.5); }
+.group-color-row { gap: 8px; }
+.group-color-row input[type="color"] { width: 42px; height: 26px; padding: 0; border: 1px solid #3f3f46; background: none; cursor: pointer; }
 
 /* 多選、拖拉 */
 .cue-row.multi-selected { background-color: rgba(56, 189, 248, 0.16); box-shadow: inset 4px 0 0 #38bdf8; }
@@ -1586,5 +1565,3 @@ footer.inspector.collapsed .inspector-bar { margin-bottom: 0; }
 .ao-empty { font-size: 0.85rem; color: #cbd5e1; padding: 10px; border: 1px dashed #3f3f46; border-radius: 6px; }
 .ao-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ao-status { font-size: 0.78rem; color: #94a3b8; }
-.cue-group-box > .cue-row.group-head.running,
-.cue-group-box.mark > .cue-row.group-head.running { background-color: rgba(34, 197, 94, 0.15); }

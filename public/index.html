@@ -29,7 +29,6 @@
     <div class="transport-controls" id="transport-controls">
       <div class="go-stack">
         <button id="btn-go" class="btn-go" title="按下空白鍵觸發 (Space)">GO</button>
-        <button id="btn-enter-go" class="btn-enter-go" title="開啟後，演出模式按 Enter 鍵也會執行 GO">⏎ Enter GO：關</button>
       </div>
       <button id="btn-stop" class="btn-stop" title="全部停止並黑幕，游標停留在目前的 Cue (不會跳回第一項)；按 GO 才解除黑幕 (Esc)">STOP</button>
       <div class="transport-spacer" aria-hidden="true"></div>
@@ -232,7 +231,6 @@
         <div class="inspector-title">快速鍵提示 (Shortcuts)</div>
         <div style="font-size: 0.72rem; color: #94a3b8; line-height: 1.5;">
           • <b>[空白鍵]</b> : 執行 GO (Cue)<br/>
-          • <b>[Enter]</b> : 執行 GO (需先開啟「⏎ Enter GO」)<br/>
           • <b>[↑ / ↓]</b> : 移動 Standby 游標<br/>
           • <b>[PageDown]</b> : 下一句台詞字幕<br/>
           • <b>[PageUp]</b> : 上一句字幕 / <b>[ \ ]</b> 黑幕<br/>
@@ -304,6 +302,11 @@
             <option value="1">1: 依序播放 (Timeline / Playlist)</option>
             <option value="mark">🏷️ 只做標記 (不影響播放，裡面的 cue 照常一個一個 GO)</option>
           </select>
+        </div>
+        <div class="form-row group-color-row" id="row-group-color" style="display: none;">
+          <label for="edit-group-color">外框顏色:</label>
+          <input type="color" id="edit-group-color" value="#d97706" title="選這個群組外框的顏色">
+          <button type="button" id="btn-group-color-reset" class="tool-btn" title="回到預設顏色">預設</button>
         </div>
       </div>
 

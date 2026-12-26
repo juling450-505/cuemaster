@@ -729,9 +729,10 @@ function buildCueList(preserveSelection = true) {
   applySubtitleSwitch(projectData.subtitlesEnabled !== false);
   syncAudioOutputs();
 
-  // container：這一列要放進哪個框 (群組各自一個外框)；boxLevel：外面包了幾層群組框
+  // container：這一列要放進哪個框 (群組各自一個外框)
+  // offL / offR：外面幾層框往右縮排、框線一共佔掉多少寬度 (px)，用來讓欄位跟表頭對齊
   // markAncestors：外面有幾層「只做標記」的群組 (這種群組不影響播放，裡面的 cue 照一般 cue 一個一個 GO)
-  function traverse(cue, depth = 0, parentCue = null, container = cueListContainer, boxLevel = 0, markAncestors = 0) {
+  function traverse(cue, depth = 0, parentCue = null, container = cueListContainer, offL = 0, offR = 0, markAncestors = 0) {
     cue._depth = depth;
     cue._execDepth = depth - markAncestors;
     cue._parent = parentCue;
@@ -755,7 +756,8 @@ function buildCueList(preserveSelection = true) {
     if (isGroup) {
       groupBox = document.createElement('div');
       groupBox.className = 'cue-group-box' + (isMark ? ' mark' : '');
-      if (isMark && cue.markColor) groupBox.style.setProperty('--mark-color', cue.markColor);
+      const color = groupBoxColor(cue);
+      if (color) groupBox.style.setProperty('--box-color', color);
       groupBox.dataset.cueid = cue.id;
       container.appendChild(groupBox);
       rowContainer = groupBox;
@@ -763,13 +765,23 @@ function buildCueList(preserveSelection = true) {
     } else {
       cue._boxEl = null;
     }
-    // 外框佔掉的寬度從左右留白扣回來，欄位才會跟表頭對齊
-    const rowLevel = boxLevel + (isGroup ? 1 : 0);
-    if (rowLevel > 0) {
-      const pad = Math.max(2, 12 - 2 * rowLevel) + 'px';
-      row.style.paddingLeft = pad;
-      row.style.paddingRight = pad;
+    // 群組框：標記群組在外層 (縮排少、框大)，一般群組再往內縮一層
+    let rowOffL = offL, rowOffR = offR;
+    if (isGroup) {
+      const g = isMark ? BOX_GEOMETRY.mark : BOX_GEOMETRY.group;
+      groupBox.style.marginLeft = g.indent + 'px';
+      rowOffL += g.indent + g.border;
+      rowOffR += g.border;
     }
+    // 外框與縮排佔掉的寬度：先從左右留白扣，不夠再從最左邊的狀態欄扣，其他欄位才會跟表頭對齊
+    if (rowOffL > 0 || rowOffR > 0) {
+      row.style.paddingLeft = Math.max(0, 12 - rowOffL) + 'px';
+      row.style.paddingRight = Math.max(0, 12 - rowOffR) + 'px';
+      const extra = Math.max(0, rowOffL - 12);
+      if (extra > 0) row.style.gridTemplateColumns = `${Math.max(12, 36 - extra)}px 64px 64px 68px 68px 56px 1fr 240px`;
+    }
+    cue._offL = rowOffL;
+    cue._offR = rowOffR;
     if (isGroup) row.classList.add('group-head');
 
     // Type Badge
@@ -862,7 +874,7 @@ function buildCueList(preserveSelection = true) {
     // (標記群組收合時子項仍在清單裡，只是藏起來，GO 照樣一個一個走到；走到時自動展開)
     if (hasChildren && (!cue._collapsed || isMark)) {
       if (isMark && cue._collapsed) groupBox.classList.add('collapsed');
-      cue.children.forEach(child => traverse(child, depth + 1, cue, groupBox, boxLevel + 1, markAncestors + (isMark ? 1 : 0)));
+      cue.children.forEach(child => traverse(child, depth + 1, cue, groupBox, rowOffL, rowOffR, markAncestors + (isMark ? 1 : 0)));
     }
   }
 
@@ -1158,6 +1170,7 @@ function updateInspector() {
 
     // Show/hide type-specific settings
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
+    updateGroupColorRow(cue);
     fadeOptionsContainer.style.display = cue.type === 'FadeCue' ? 'block' : 'none';
     if (cue.type === 'FadeCue') {
       const mode = cue.fadeMode || ((cue.name || '').includes('淡入') || (cue.name || '').toLowerCase().includes('fade in') ? 'fade-in' : 'fade-out');
@@ -1215,6 +1228,7 @@ function bindInspectorFormInputs() {
     }
 
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
+    updateGroupColorRow(cue);
     fadeOptionsContainer.style.display = cue.type === 'FadeCue' ? 'block' : 'none';
     showVolumeInInspector(cue);
     updateAudioRouteInspector(cue);
@@ -1823,6 +1837,18 @@ function renderMediaFileList() {
 // -----------------------------------------------------------------------------
 // Playback Engine (GO, Stop, Panic, Fade, Audio, Video)
 // -----------------------------------------------------------------------------
+
+// 群組外框：一般群組細框、往內縮一層；標記群組虛線大框、在外層。顏色可在屬性面板選
+const BOX_GEOMETRY = {
+  group: { indent: 14, border: 1 },
+  mark: { indent: 2, border: 2 }
+};
+const DEFAULT_GROUP_COLOR = '#d97706';
+const DEFAULT_MARK_COLOR = '#d946ef';
+function groupBoxColor(cue) {
+  const c = cue && typeof cue.groupColor === 'string' ? cue.groupColor.trim() : '';
+  return /^#[0-9a-fA-F]{6}$/.test(c) ? c : '';
+}
 
 // 只做標記的群組：不影響播放，GO 時當作不存在，裡面的 cue 跟外面的 cue 一樣一個一個走
 function isMarkGroup(cue) {
@@ -2509,25 +2535,6 @@ function triggerGo() {
 
 btnGo.addEventListener('click', triggerGo);
 
-// ⏎ Enter 鍵執行 GO (選項，預設關閉；記在這台電腦上)
-const btnEnterGo = document.getElementById('btn-enter-go');
-let enterGoEnabled = false;
-try { enterGoEnabled = localStorage.getItem('cuemaster.enterGo') === '1'; } catch (e) {}
-function applyEnterGo(enabled, announce = false) {
-  enterGoEnabled = !!enabled;
-  try { localStorage.setItem('cuemaster.enterGo', enterGoEnabled ? '1' : '0'); } catch (e) {}
-  if (btnEnterGo) {
-    btnEnterGo.textContent = enterGoEnabled ? '⏎ Enter GO：開' : '⏎ Enter GO：關';
-    btnEnterGo.classList.toggle('on', enterGoEnabled);
-    btnEnterGo.title = enterGoEnabled ? '目前演出模式按 Enter 鍵會執行 GO，按一下關閉' : '開啟後，演出模式按 Enter 鍵也會執行 GO';
-  }
-  if (announce) showToast(enterGoEnabled ? '⏎ 已開啟：演出模式按 Enter 也會 GO' : '⏎ 已關閉：Enter 鍵不再 GO');
-}
-applyEnterGo(enterGoEnabled);
-if (btnEnterGo) btnEnterGo.addEventListener('click', () => {
-  applyEnterGo(!enterGoEnabled, true);
-  btnEnterGo.blur(); // 避免之後按 Enter/空白鍵又按到這顆按鈕
-});
 btnPanic.addEventListener('click', panic);
 btnStop.addEventListener('click', stopAndReset);
 
@@ -2737,13 +2744,6 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Space') {
       e.preventDefault();
       triggerGo();
-    }
-    else if (e.code === 'Enter' || e.code === 'NumpadEnter') {
-      // 只在開啟「Enter GO」時執行；開啟時擋掉預設動作，免得 Enter 又按到游標所在的按鈕 (重複 GO)
-      if (enterGoEnabled) {
-        e.preventDefault();
-        if (!e.repeat) triggerGo();
-      }
     }
     else if (e.code === 'ArrowDown') {
       e.preventDefault();
@@ -3473,6 +3473,42 @@ async function importDroppedFiles(fileList, target, pos) {
   const miss = files.length - created.length;
   showToast(`📥 已加入 ${created.length} 個 Cue${miss ? `，${miss} 個沒加入` : ''}${skipped ? `，${skipped} 個不是影音圖片檔` : ''}`, 5000);
 }
+
+// =============================================================================
+// 群組外框顏色 (一般群組與標記群組各自可選)
+// =============================================================================
+const rowGroupColor = document.getElementById('row-group-color');
+const editGroupColor = document.getElementById('edit-group-color');
+const btnGroupColorReset = document.getElementById('btn-group-color-reset');
+function updateGroupColorRow(cue) {
+  if (!rowGroupColor) return;
+  const show = !!cue && cue.type === 'GroupCue';
+  rowGroupColor.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  if (document.activeElement !== editGroupColor) {
+    editGroupColor.value = groupBoxColor(cue) || (isMarkGroup(cue) ? DEFAULT_MARK_COLOR : DEFAULT_GROUP_COLOR);
+  }
+}
+function applyGroupColor(cue) {
+  if (cue && cue._boxEl) {
+    const c = groupBoxColor(cue);
+    if (c) cue._boxEl.style.setProperty('--box-color', c);
+    else cue._boxEl.style.removeProperty('--box-color');
+  }
+}
+if (editGroupColor) editGroupColor.addEventListener('input', () => {
+  const cue = flatCueList[standbyIndex];
+  if (!cue || cue.type !== 'GroupCue') return;
+  cue.groupColor = editGroupColor.value;
+  applyGroupColor(cue);
+});
+if (btnGroupColorReset) btnGroupColorReset.addEventListener('click', () => {
+  const cue = flatCueList[standbyIndex];
+  if (!cue || cue.type !== 'GroupCue') return;
+  delete cue.groupColor;
+  applyGroupColor(cue);
+  updateGroupColorRow(cue);
+});
 
 // =============================================================================
 // 🔊 聲音輸出：輸出路設定視窗 + 聲音 cue 的聲道 / 送到哪一路
