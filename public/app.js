@@ -757,7 +757,7 @@ function buildCueList(preserveSelection = true) {
       groupBox = document.createElement('div');
       groupBox.className = 'cue-group-box' + (isMark ? ' mark' : '');
       const color = groupBoxColor(cue);
-      if (color) groupBox.style.setProperty('--box-color', color);
+      if (color) { groupBox.style.setProperty('--box-color', color); groupBox.style.setProperty('--box-name-color', color); }
       groupBox.dataset.cueid = cue.id;
       container.appendChild(groupBox);
       rowContainer = groupBox;
@@ -1843,7 +1843,7 @@ const BOX_GEOMETRY = {
   group: { indent: 14, border: 1 },
   mark: { indent: 2, border: 2 }
 };
-const DEFAULT_GROUP_COLOR = '#d97706';
+const DEFAULT_GROUP_COLOR = '#1f3150';
 const DEFAULT_MARK_COLOR = '#d946ef';
 function groupBoxColor(cue) {
   const c = cue && typeof cue.groupColor === 'string' ? cue.groupColor.trim() : '';
@@ -3492,8 +3492,8 @@ function updateGroupColorRow(cue) {
 function applyGroupColor(cue) {
   if (cue && cue._boxEl) {
     const c = groupBoxColor(cue);
-    if (c) cue._boxEl.style.setProperty('--box-color', c);
-    else cue._boxEl.style.removeProperty('--box-color');
+    if (c) { cue._boxEl.style.setProperty('--box-color', c); cue._boxEl.style.setProperty('--box-name-color', c); }
+    else { cue._boxEl.style.removeProperty('--box-color'); cue._boxEl.style.removeProperty('--box-name-color'); }
   }
 }
 if (editGroupColor) editGroupColor.addEventListener('input', () => {

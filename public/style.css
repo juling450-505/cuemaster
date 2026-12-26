@@ -1491,16 +1491,18 @@ footer.inspector.collapsed .inspector-bar { margin-bottom: 0; }
 /* =============================================================================
    群組外框：細線、不上底色；一般群組往內縮一層，標記群組在外層用虛線大框
    顏色可在屬性面板選 (cue.groupColor → --box-color)
+   一般群組預設深藍、幾乎看不到；群組名稱用一般字色，選了顏色才跟著變色
    ============================================================================= */
 .cue-group-box {
-  --box-color: #d97706;
+  --box-color: #1f3150;
   border: 1px solid var(--box-color);
   border-radius: 5px;
   margin: 2px 0;
   background: transparent;
 }
 .cue-group-box > .cue-row.group-head { font-weight: 600; }
-.cue-group-box > .cue-row.group-head .cue-name-text { color: var(--box-color); }
+.cue-group-box > .cue-row.group-head .cue-name-text { color: var(--box-name-color, var(--text-main)); }
+.cue-group-box.mark > .cue-row.group-head .cue-name-text { color: var(--box-name-color, var(--box-color)); }
 .cue-group-box > .cue-row:last-child { border-bottom: none; }
 .cue-group-box.mark {
   --box-color: #d946ef;
