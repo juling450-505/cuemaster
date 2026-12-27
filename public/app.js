@@ -1864,7 +1864,7 @@ const BOX_GEOMETRY = {
   group: { indent: 14, border: 1 },
   mark: { indent: 2, border: 2 }
 };
-const DEFAULT_GROUP_COLOR = '#1f3150';
+const DEFAULT_GROUP_COLOR = '#2b4a7a';
 const DEFAULT_MARK_COLOR = '#d946ef';
 function groupBoxColor(cue) {
   const c = cue && typeof cue.groupColor === 'string' ? cue.groupColor.trim() : '';
