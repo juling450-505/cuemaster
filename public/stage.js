@@ -52,7 +52,7 @@ function connectWebSocket() {
 function handleStageCommand(msg) {
   switch (msg.type) {
     case 'STAGE_VIDEO_PLAY':
-      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null, msg.playId || null);
+      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null, msg.playId || null, msg.loop === true);
       break;
 
     case 'STAGE_IMAGE_SHOW':
@@ -283,11 +283,13 @@ function getStageAudioCtx() {
   return stageAudioCtx;
 }
 
-function playVideo(src, targetOpacity, fadeInDuration, clip, playId) {
+function playVideo(src, targetOpacity, fadeInDuration, clip, playId, loop) {
   const duration = fadeInDuration > 0 ? fadeInDuration : 0;
   cancelUnrevealedLayers();
   const layer = createLayer('video');
   const el = layer.el;
+  // 循環播放：播到結尾自動從頭再播，直到下一個 GO 或 STOP
+  el.loop = !!loop;
   // 素材剪輯：主音量、音量線、剪頭尾、聲音淡入淡出 (由控制台傳來)
   const edit = (window.CueClip && clip) ? window.CueClip.getClipEdit({
     volume: (clip.volume ?? 1) * 100,
@@ -299,7 +301,8 @@ function playVideo(src, targetOpacity, fadeInDuration, clip, playId) {
   }) : null;
   if (edit) {
     window.CueClip.attachClipEdit(el, edit, {
-      audioCtx: window.CueClip.needsBoost(edit) ? getStageAudioCtx() : null
+      audioCtx: window.CueClip.needsBoost(edit) ? getStageAudioCtx() : null,
+      loop: !!loop
     });
   }
   el.volume = duration > 0 ? 0 : 1;

@@ -316,6 +316,9 @@
           <input type="text" id="edit-cue-target" class="form-input" placeholder="素材路徑 (例: video/04 作品集.mp4)" style="flex: 1;">
           <button id="btn-browse-media" class="tool-btn btn-highlight" style="margin-left: 6px;">📂 選擇素材</button>
         </div>
+        <div class="form-row" id="row-video-loop" style="display: none;">
+          <label style="cursor: pointer;"><input type="checkbox" id="edit-video-loop"> 🔁 循環播放 (播完從頭再播，直到下一個 GO 或 STOP)</label>
+        </div>
         <div class="form-row volume-row" id="row-cue-volume" style="display: none;">
           <label for="edit-cue-volume">音量:</label>
           <input type="range" id="edit-cue-volume" class="volume-slider" min="0" max="1000" step="1" value="833" title="整段聲音的音量 (拉桿是 dB 刻度，最高 +12 dB = 398%)">

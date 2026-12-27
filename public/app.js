@@ -1163,6 +1163,7 @@ function updateInspector() {
     // Show/hide type-specific settings
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
     updateGroupColorRow(cue);
+    updateVideoLoopRow(cue);
     fadeOptionsContainer.style.display = cue.type === 'FadeCue' ? 'block' : 'none';
     if (cue.type === 'FadeCue') {
       const mode = cue.fadeMode || ((cue.name || '').includes('淡入') || (cue.name || '').toLowerCase().includes('fade in') ? 'fade-in' : 'fade-out');
@@ -1221,6 +1222,7 @@ function bindInspectorFormInputs() {
 
     rowGroupMode.style.display = cue.type === 'GroupCue' ? 'flex' : 'none';
     updateGroupColorRow(cue);
+    updateVideoLoopRow(cue);
     fadeOptionsContainer.style.display = cue.type === 'FadeCue' ? 'block' : 'none';
     showVolumeInInspector(cue);
     updateAudioRouteInspector(cue);
@@ -2196,7 +2198,8 @@ function playVideoCue(cue) {
         opacity: 1,
         fadeInDuration: getCueCrossfade(cue),
         clip: CueClip.getClipEdit(cue), // 主音量、音量線、剪頭尾、聲音淡入淡出
-        playId
+        playId,
+        loop: cue.loop === true
       }));
     }
     // If stage screen is not connected, play audio locally so operator hears it
@@ -2214,6 +2217,7 @@ function playVideoCue(cue) {
       }
 
       const audio = new Audio(CueClip.withStartFragment(mediaUrl, CueClip.getClipEdit(cue)));
+      audio.loop = cue.loop === true;
       attachCueClip(audio, cue);
       allActiveAudios.add(audio);
       runningAudios.set(cue.id, audio);
@@ -3526,6 +3530,28 @@ if (btnGroupColorReset) btnGroupColorReset.addEventListener('click', () => {
   delete cue.groupColor;
   applyGroupColor(cue);
   updateGroupColorRow(cue);
+});
+
+// =============================================================================
+// 🔁 影片循環播放 (cue.loop)
+// =============================================================================
+const rowVideoLoop = document.getElementById('row-video-loop');
+const editVideoLoop = document.getElementById('edit-video-loop');
+function isVideoTarget(cue) {
+  const t = String((cue && cue.fileTarget) || '').toLowerCase();
+  return !!cue && cue.type !== 'ImageCue' && (cue.type === 'VideoCue' || /\.(mp4|mov|webm)$/.test(t));
+}
+function updateVideoLoopRow(cue) {
+  if (!rowVideoLoop) return;
+  const show = isVideoTarget(cue);
+  rowVideoLoop.style.display = show ? 'flex' : 'none';
+  if (show && editVideoLoop) editVideoLoop.checked = cue.loop === true;
+}
+if (editVideoLoop) editVideoLoop.addEventListener('change', () => {
+  const cue = flatCueList[standbyIndex];
+  if (!isVideoTarget(cue)) return;
+  if (editVideoLoop.checked) cue.loop = true; else delete cue.loop;
+  updateCueRowUI(cue);
 });
 
 // =============================================================================

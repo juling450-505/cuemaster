@@ -225,6 +225,11 @@
       apply();
       const e = getEdit();
       if (e && e.trimEnd > 0 && !el.paused && !st.ended && num(el.currentTime, 0) >= e.trimEnd - 0.02) {
+        if (opts.loop || el.loop) {
+          // 循環播放：到剪掉的結尾就跳回開頭，繼續播
+          try { el.currentTime = e.trimStart > 0 ? e.trimStart : 0; } catch (err) {}
+          return;
+        }
         st.ended = true;
         try { el.pause(); } catch (err) {}
         detachClipEdit(el);
