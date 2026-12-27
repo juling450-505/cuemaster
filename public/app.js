@@ -349,15 +349,16 @@ btnOpenStage.addEventListener('click', async () => {
     const data = await res.json();
     if (data && data.success) {
       if (data.isExternal) {
-        showToast('🖥️ 舞台螢幕已於外接副螢幕 (投影機) 全螢幕啟動！');
+        showToast('🖥️ 舞台已在投影機（副螢幕）全螢幕開啟，整片都是畫面');
       } else {
-        showToast('🖥️ 單螢幕模式：舞台視窗已於右下角開啟 (PiP 子母畫面，可按 F11 全螢幕)');
+        showToast('🖥️ 只有一個螢幕：舞台小視窗開在右下角。點一下舞台視窗再按 F11（或雙擊畫面）就全螢幕，Esc 回小視窗', 9000);
       }
       return;
     }
   } catch (e) {}
-  // 瀏覽器模式直接彈出視窗：
+  // 瀏覽器模式直接彈出視窗：把它拖到投影機上，雙擊畫面或按 F11 全螢幕
   window.open('/stage', 'StageWindow', 'width=1280,height=720');
+  showToast('🖥️ 舞台視窗已開：拖到投影機上，雙擊畫面或按 F11 就整片全螢幕', 9000);
 });
 
 // Subtitle Deck Opener

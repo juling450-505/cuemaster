@@ -26,6 +26,17 @@
       pointer-events: none;
     }
     #stage-blackout.on { display: block; }
+    /* 只有一個螢幕時的小視窗沒有標題列：上緣一條看不見的區域可以拖曳搬動視窗 */
+    #stage-drag-strip {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 22px;
+      z-index: 100001;
+      display: none;
+      -webkit-app-region: drag;
+    }
+    body.electron-window #stage-drag-strip { display: block; }
+    body.electron-window.is-fullscreen #stage-drag-strip { display: none; }
     #stage-container {
       position: relative;
       width: 100%;
@@ -214,5 +225,6 @@
   <script src="/clip-gain.js"></script>
   <script src="/stage.js"></script>
   <div id="stage-blackout"></div>
+  <div id="stage-drag-strip"></div>
 </body>
 </html>

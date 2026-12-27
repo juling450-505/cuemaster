@@ -430,4 +430,29 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+// =============================================================================
+// 全螢幕：舞台整片都是畫面。Cue Master 程式裡由程式切換 (F11 / 雙擊)；
+// 用瀏覽器開時，雙擊或 F11 讓瀏覽器全螢幕 (網址列、分頁都會藏起來)
+// =============================================================================
+const IN_ELECTRON = /Electron/i.test(navigator.userAgent);
+function updateFullscreenClass() {
+  const fs = !!document.fullscreenElement ||
+    (Math.abs(window.innerWidth - screen.width) < 4 && Math.abs(window.innerHeight - screen.height) < 4);
+  document.body.classList.toggle('is-fullscreen', fs);
+}
+if (IN_ELECTRON) document.body.classList.add('electron-window');
+window.addEventListener('resize', updateFullscreenClass);
+document.addEventListener('fullscreenchange', updateFullscreenClass);
+updateFullscreenClass();
+
+function toggleStageFullscreen() {
+  if (IN_ELECTRON) {
+    fetch('/api/stage/fullscreen', { method: 'POST' }).catch(() => {});
+    return;
+  }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+window.addEventListener('dblclick', (e) => { e.preventDefault(); toggleStageFullscreen(); });
+
 connectWebSocket();

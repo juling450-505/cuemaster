@@ -80,6 +80,12 @@ function startInternalServer() {
   server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split('?')[0]);
 
+    if (url === '/api/stage/fullscreen' && req.method === 'POST') {
+      const on = toggleStageFullscreen();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ success: !!stageWindow, fullscreen: on }));
+    }
+
     if (url === '/api/stage/open' && req.method === 'POST') {
       const resData = createStageWindow();
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -411,20 +417,43 @@ function createMainWindow() {
   });
 }
 
-function createStageWindow() {
+// 找投影機/副螢幕：不是主控台所在的那個螢幕就算 (不再只看座標是不是 0,0)
+function findStageDisplay() {
   const displays = screen.getAllDisplays();
-  const externalDisplay = displays.find((display) => display.bounds.x !== 0 || display.bounds.y !== 0);
+  if (displays.length < 2) return null;
+  const consoleDisplay = mainWindow ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getPrimaryDisplay();
+  return displays.find(d => d.id !== consoleDisplay.id) || null;
+}
+
+function toggleStageFullscreen(force) {
+  if (!stageWindow) return false;
+  const on = typeof force === 'boolean' ? force : !stageWindow.isFullScreen();
+  stageWindow.setFullScreen(on);
+  return on;
+}
+
+function createStageWindow() {
+  const externalDisplay = findStageDisplay();
 
   if (stageWindow) {
+    // 已經開著：有副螢幕就搬過去全螢幕
+    if (externalDisplay && !stageWindow.isFullScreen()) {
+      stageWindow.setBounds(externalDisplay.bounds);
+      stageWindow.setFullScreen(true);
+    }
     stageWindow.focus();
     return { success: true, isExternal: !!externalDisplay, alreadyOpen: true };
   }
 
+  // 舞台視窗一律沒有標題列、選單列、邊框：整個畫面都是影像
   const windowOptions = {
     width: 1280,
     height: 720,
     title: 'Cue Master - 舞台投影輸出 (Stage Output)',
     backgroundColor: '#000000',
+    frame: false,
+    autoHideMenuBar: true,
+    fullscreenable: true,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true
@@ -434,22 +463,36 @@ function createStageWindow() {
   if (externalDisplay) {
     windowOptions.x = externalDisplay.bounds.x;
     windowOptions.y = externalDisplay.bounds.y;
+    windowOptions.width = externalDisplay.bounds.width;
+    windowOptions.height = externalDisplay.bounds.height;
     windowOptions.fullscreen = true;
-    windowOptions.frame = false;
   } else {
-    // 單螢幕測試時：自動將舞台視窗縮小置於右下角 (PiP 子母畫面)，不遮蔽主控台
+    // 只有一個螢幕 (排練/測試)：先在右下角開小視窗 (子母畫面)，按 F11 或雙擊才全螢幕
     const primary = screen.getPrimaryDisplay();
     const w = 560;
-    const h = 315;
+    const h = 336;
     windowOptions.width = w;
     windowOptions.height = h;
-    windowOptions.x = Math.max(0, primary.workArea.width - w - 20);
-    windowOptions.y = Math.max(0, primary.workArea.height - h - 20);
+    windowOptions.x = primary.workArea.x + Math.max(0, primary.workArea.width - w - 20);
+    windowOptions.y = primary.workArea.y + Math.max(0, primary.workArea.height - h - 20);
     windowOptions.alwaysOnTop = true;
   }
 
   stageWindow = new BrowserWindow(windowOptions);
+  stageWindow.setMenu(null);
   stageWindow.loadURL(`http://localhost:${PORT}/stage`);
+
+  // 舞台視窗的快捷鍵：F11 切換全螢幕；Esc 離開全螢幕 (回到小視窗)
+  stageWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'F11') {
+      event.preventDefault();
+      toggleStageFullscreen();
+    } else if (input.key === 'Escape' && stageWindow.isFullScreen() && !externalDisplay) {
+      event.preventDefault();
+      toggleStageFullscreen(false);
+    }
+  });
 
   stageWindow.on('closed', () => {
     stageWindow = null;
