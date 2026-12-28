@@ -149,11 +149,13 @@ function startInternalServer() {
           'Content-Range': `bytes ${start}-${end}/${stats.size}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': (end - start) + 1,
-          'Content-Type': contentType
+          'Content-Type': contentType,
+          // 聲音和舞台影片會從其他本機位址 (a1.localhost 等) 讀檔，要允許跨位址
+          'Access-Control-Allow-Origin': '*'
         });
         fs.createReadStream(filePath, { start, end }).pipe(res);
       } else {
-        res.writeHead(200, { 'Content-Length': stats.size, 'Content-Type': contentType });
+        res.writeHead(200, { 'Content-Length': stats.size, 'Content-Type': contentType, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' });
         fs.createReadStream(filePath).pipe(res);
       }
     });
@@ -405,6 +407,8 @@ function createMainWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      // 舞台全螢幕蓋住控制台時，控制台的計時器 (Pre-wait、播完接) 不能被放慢
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.js')
     }
   });
@@ -456,7 +460,8 @@ function createStageWindow() {
     fullscreenable: true,
     webPreferences: {
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false
     }
   };
 

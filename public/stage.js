@@ -52,7 +52,7 @@ function connectWebSocket() {
 function handleStageCommand(msg) {
   switch (msg.type) {
     case 'STAGE_VIDEO_PLAY':
-      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null, msg.playId || null, msg.loop === true);
+      playVideo(msg.src, msg.opacity ?? 1, msg.fadeInDuration ?? 0, msg.clip || null, msg.playId || null, msg.loop === true, Number(msg.startAt) || 0);
       break;
 
     case 'STAGE_IMAGE_SHOW':
@@ -283,7 +283,21 @@ function getStageAudioCtx() {
   return stageAudioCtx;
 }
 
-function playVideo(src, targetOpacity, fadeInDuration, clip, playId, loop) {
+// 舞台影片用自己的本機位址讀檔 (跟控制台的聲音分開)：瀏覽器對同一個位址最多同時開 6 個檔，
+// 分軌＋click 一多，影片會排不到而有聲沒畫面。讀不到時自動改回原本的位址。
+function stageMediaUrl(src) {
+  if (!src || !src.startsWith('/media/')) return src;
+  const h = location.hostname;
+  if (h !== 'localhost' && h !== '127.0.0.1') return src;
+  return `${location.protocol}//stage.localhost${location.port ? ':' + location.port : ''}${src}`;
+}
+
+function fragmentAt(src, t) {
+  const bare = (src || '').split('#')[0];
+  return t > 0 ? `${bare}#t=${t.toFixed(3)}` : bare;
+}
+
+function playVideo(src, targetOpacity, fadeInDuration, clip, playId, loop, startAt = 0) {
   const duration = fadeInDuration > 0 ? fadeInDuration : 0;
   cancelUnrevealedLayers();
   const layer = createLayer('video');
@@ -316,10 +330,30 @@ function playVideo(src, targetOpacity, fadeInDuration, clip, playId, loop) {
       ws.send(JSON.stringify({ type: 'STAGE_VIDEO_ENDED', playId }));
     }
   }, { once: true });
+  // 從第幾秒開始：剪頭 (trimStart) 或控制台點進度條跳著播 (startAt)
+  const t0 = Math.max(startAt > 0 ? startAt : 0, edit && edit.trimStart > 0 ? edit.trimStart : 0);
+  if (t0 > 0) {
+    el.addEventListener('loadedmetadata', () => {
+      if (Math.abs((Number(el.currentTime) || 0) - t0) > 0.3) {
+        try { el.currentTime = t0; } catch (e) {}
+      }
+    }, { once: true });
+  }
+  const playSrc = stageMediaUrl(src);
+  let retried = false;
   el.addEventListener('error', () => {
-    if (!layer.dying) reportMediaError(src, 'load');
-  }, { once: true });
-  el.src = edit ? window.CueClip.withStartFragment(src, edit) : src;
+    if (layer.dying) return;
+    if (!retried && playSrc !== src) {
+      retried = true;
+      el.removeAttribute('crossorigin');
+      el.src = fragmentAt(src, t0);
+      el.play().then(reveal).catch(() => {});
+      return;
+    }
+    reportMediaError(src, 'load');
+  });
+  if (playSrc !== src) el.crossOrigin = 'anonymous';
+  el.src = fragmentAt(playSrc, t0);
   el.play().then(reveal).catch(e => {
     console.error('[Stage] Video play failed:', e);
     if (layer.dying) return;

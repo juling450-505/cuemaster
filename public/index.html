@@ -29,6 +29,7 @@
     <div class="transport-controls" id="transport-controls">
       <div class="go-stack">
         <button id="btn-go" class="btn-go" title="按下空白鍵觸發 (Space)">GO</button>
+        <div id="go-note" class="go-note" title="下一個 GO 的 cue 與它的備註 (在編輯模式的「備註」欄填寫)"></div>
       </div>
       <button id="btn-stop" class="btn-stop" title="全部停止並黑幕，游標停留在目前的 Cue (不會跳回第一項)；按 GO 才解除黑幕 (Esc)">STOP</button>
       <div class="transport-spacer" aria-hidden="true"></div>
@@ -100,7 +101,9 @@
           <button id="btn-cue-wrap-mark" class="dropdown-item" title="把選取的 Cue (Shift+點選可選多個) 包成一個只做標記的群組，不影響播放">🏷️ 包成標記群組 <kbd>Shift+點選</kbd></button>
           <button id="btn-cue-ungroup" class="dropdown-item" title="把選取群組裡的 Cue 拿出來，刪掉這個群組框">📤 解散群組</button>
           <div class="dropdown-sep"></div>
-          <button id="btn-cue-delete" class="dropdown-item item-danger" title="刪除選取 Cue (Delete)">🗑️ 刪除 <kbd>Delete</kbd></button>
+          <button id="btn-cue-toggle-off" class="dropdown-item" title="關掉 / 打開選取的 Cue (可多選)：關掉的留在清單上，GO 會跳過">⏻ 關閉 / 打開</button>
+          <div class="dropdown-sep"></div>
+          <button id="btn-cue-delete" class="dropdown-item item-danger" title="刪除選取 Cue (Delete，可 Shift / Ctrl 多選)">🗑️ 刪除 <kbd>Delete</kbd></button>
         </div>
       </div>
     </div>
@@ -112,6 +115,7 @@
     <div class="cue-deck-section">
       <!-- Cue 清單表頭 -->
       <div class="cue-table-header" id="cue-table-header">
+        <div title="開 / 關：關掉的 cue 留在清單上，但 GO 會跳過它">開</div>
         <div></div>
         <div>編號 #</div>
         <div>類型</div>
@@ -120,6 +124,7 @@
         <div>接續</div>
         <div>名稱 (Cue Name)</div>
         <div>素材路徑 (Target)</div>
+        <div title="點進度條上任一點，就從那裡直接播放">進度 (點選直接播)</div>
       </div>
       <!-- Cue 列表容器 -->
       <div id="cue-list-container" class="cue-list-container">
@@ -200,6 +205,7 @@
         <div class="inspector-title">目前待命 / 選取 (Selected Cue)</div>
         <div id="inspector-name" style="font-weight: 700; font-size: 1.05rem; color: #fff;">尚未選取</div>
         <div id="inspector-type" style="color: #94a3b8; font-size: 0.8rem; margin-top: 4px;">-</div>
+        <div id="inspector-note" style="color: #facc15; font-size: 0.85rem; margin-top: 4px;"></div>
       </div>
 
       <div class="inspector-section" style="min-width: 200px;">
@@ -236,7 +242,8 @@
           • <b>[PageUp]</b> : 上一句字幕 / <b>[ \ ]</b> 黑幕<br/>
           • <b>[Esc]</b> : STOP 全部停止＋黑幕 (按 GO 解除)<br/>
           • <b>[Shift+Esc]</b> : PANIC 緊急煞車<br/>
-          • <b>[雙擊 Cue / 字幕]</b> : 緊急立刻播放
+          • <b>[雙擊 Cue / 字幕]</b> : 緊急立刻播放<br/>
+          • <b>[點進度條]</b> : 從那一點直接播放
         </div>
       </div>
     </div>
@@ -252,6 +259,10 @@
         <div class="form-row">
           <label>名稱:</label>
           <input type="text" id="edit-cue-name" class="form-input" placeholder="Cue 名稱">
+        </div>
+        <div class="form-row">
+          <label>備註:</label>
+          <input type="text" id="edit-cue-note" class="form-input" placeholder="例: 主持結束go (播放時顯示在 GO 下方)">
         </div>
         <div class="form-row">
           <label>類型:</label>

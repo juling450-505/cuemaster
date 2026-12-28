@@ -336,7 +336,7 @@ main {
 /* Cue Table Header */
 .cue-table-header {
   display: grid;
-  grid-template-columns: 36px 64px 64px 68px 68px 56px 1fr 240px;
+  grid-template-columns: 26px 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
   background-color: #17181c;
   border-bottom: 1px solid var(--border-color);
   font-size: 0.74rem;
@@ -356,7 +356,7 @@ main {
 
 .cue-row {
   display: grid;
-  grid-template-columns: 36px 64px 64px 68px 68px 56px 1fr 240px;
+  grid-template-columns: 26px 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
   align-items: center;
   padding: 6px 12px;
   border-bottom: 1px solid #1f2127;
@@ -1567,3 +1567,54 @@ footer.inspector.collapsed .inspector-bar { margin-bottom: 0; }
 .ao-empty { font-size: 0.85rem; color: #cbd5e1; padding: 10px; border: 1px dashed #3f3f46; border-radius: 6px; }
 .ao-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ao-status { font-size: 0.78rem; color: #94a3b8; }
+
+
+/* =========================================================================
+   第十二輪：開關、進度條、備註
+   ========================================================================= */
+/* 每列最前面的開 / 關 */
+.cue-enable {
+  width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  border: 2px solid #22c55e; background: #22c55e; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 10px; color: #0b1a10; line-height: 1;
+}
+.cue-enable:hover { filter: brightness(1.2); }
+.cue-row.cue-off .cue-enable { background: transparent; border-color: #52525b; color: #71717a; }
+.cue-row.cue-off > div:not(.cue-enable-cell) { opacity: 0.38; }
+.cue-row.cue-off .cue-name-text { text-decoration: line-through; }
+.cue-enable-cell { display: flex; align-items: center; justify-content: center; }
+
+/* 進度條：整條灰色，播放進度綠色；點任一點就從那裡播 */
+.cue-progress {
+  position: relative; height: 12px; margin: 0 4px 0 8px;
+  background: #3f3f46; border-radius: 6px; overflow: hidden;
+  cursor: pointer;
+}
+.cue-progress:hover { background: #52525b; outline: 1px solid #a1a1aa; }
+.cue-progress-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0;
+  background: #22c55e; border-radius: 6px 0 0 6px;
+}
+.cue-progress-hover {
+  position: absolute; top: 0; bottom: 0; width: 2px; background: #facc15;
+  display: none; pointer-events: none;
+}
+.cue-progress:hover .cue-progress-hover { display: block; }
+
+/* 名稱後面的備註 */
+.cue-note-tag {
+  margin-left: 8px; color: #facc15; font-size: 0.78rem; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* GO 下方：下一個 GO 的 cue 與備註 */
+.go-note {
+  max-width: 340px; min-height: 1.1em;
+  font-size: 0.86rem; line-height: 1.25; color: #fde68a;
+  background: rgba(250, 204, 21, 0.10); border: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 4px; padding: 2px 8px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.go-note:empty { display: none; }
+.go-note b { color: #fff; margin-right: 6px; }

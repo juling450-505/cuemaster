@@ -12,6 +12,11 @@ let activeIntervals = new Set(); // set of active setInterval IDs
 let currentMode = 'show'; // 'show' | 'edit'
 let mediaFilesList = [];
 let auditionAudio = null;
+// 第十二輪：進度條、跳著播
+const pendingCues = new Set();   // 還在 Pre-wait 等著出來的 cue
+const cueRuns = new Map();       // 正在播的 cue id -> { t0, len, loop }
+let currentVisualCueId = null;   // 舞台上目前的畫面是哪一個 cue
+let barPressed = false;          // 按在進度條上時不要拖動整列
 
 // DOM Elements - Navigation & Transport
 const btnModeShow = document.getElementById('btn-mode-show');
@@ -84,6 +89,9 @@ const inspTarget = document.getElementById('inspector-target');
 // Inspector Edit View DOM Elements
 const editCueNumber = document.getElementById('edit-cue-number');
 const editCueName = document.getElementById('edit-cue-name');
+const editCueNote = document.getElementById('edit-cue-note');
+const inspNote = document.getElementById('inspector-note');
+const goNoteEl = document.getElementById('go-note');
 const editCueType = document.getElementById('edit-cue-type');
 const editCuePrewait = document.getElementById('edit-cue-prewait');
 const editCueDuration = document.getElementById('edit-cue-duration');
@@ -441,6 +449,7 @@ function connectWebSocket() {
         const cid = stagePlayIds.get(msg.playId);
         if (cid) {
           stagePlayIds.delete(msg.playId);
+          endCueRun(cid);
           onMediaCueEnded(cid);
         }
       }
@@ -758,6 +767,7 @@ function buildCueList(preserveSelection = true) {
     row.id = `row-${cue.id}`;
     row.title = currentMode === 'show' ? '雙擊立刻播放 (緊急處置)' : '雙擊可修改名稱，可直接拖拉排順序，Shift+點選可多選';
     if (multiSelIds.has(cue.id)) row.classList.add('multi-selected');
+    if (isCueOff(cue)) row.classList.add('cue-off');
     cue._rowEl = row;
 
     const isGroup = cue.type === 'GroupCue';
@@ -789,7 +799,7 @@ function buildCueList(preserveSelection = true) {
       row.style.paddingLeft = Math.max(0, 12 - rowOffL) + 'px';
       row.style.paddingRight = Math.max(0, 12 - rowOffR) + 'px';
       const extra = Math.max(0, rowOffL - 12);
-      if (extra > 0) row.style.gridTemplateColumns = `${Math.max(12, 36 - extra)}px 64px 64px 68px 68px 56px 1fr 240px`;
+      if (extra > 0) row.style.gridTemplateColumns = `26px ${Math.max(12, 36 - extra)}px 64px 64px 68px 68px 56px 1fr 200px 150px`;
     }
     cue._offL = rowOffL;
     cue._offR = rowOffR;
@@ -818,6 +828,7 @@ function buildCueList(preserveSelection = true) {
     if (isMark) continueSymbol = '-';
 
     row.innerHTML = `
+      <div class="cue-enable-cell"><button type="button" class="cue-enable" title="${cue.disabled === true ? '已關閉 (GO 會跳過)，點一下打開' : '開著，點一下關閉 (不刪除，GO 會跳過)'}">${cue.disabled === true ? '' : '✓'}</button></div>
       <div class="cue-status-icon"><span id="status-${cue.id}">⏸️</span></div>
       <div class="cue-number">${numStr}</div>
       <div><span class="cue-tag ${tagClass}">${typeLabel}</span></div>
@@ -827,9 +838,12 @@ function buildCueList(preserveSelection = true) {
       <div class="cue-name" style="padding-left: ${depth * 18}px">
         <span class="collapse-toggle" data-cueid="${cue.id}">${arrowIcon}</span>
         <span class="cue-name-text">${escapeHtml(cue.name || '(未命名)')}</span>
+        <span class="cue-note-tag">${cue.note ? '📝 ' + escapeHtml(cue.note) : ''}</span>
       </div>
       <div class="cue-target" title="${escapeHtml(cue.fileTarget || '')}">${escapeHtml(cue.fileTarget || '')}</div>
+      <div class="cue-progress" title="點一下：從這一點直接播放"><div class="cue-progress-fill"></div><div class="cue-progress-hover"></div></div>
     `;
+    initRowExtras(row, cue);
 
     // Row Click Selection
     row.addEventListener('click', (e) => {
@@ -841,6 +855,10 @@ function buildCueList(preserveSelection = true) {
       }
       if (currentMode === 'edit' && e.shiftKey) {
         selectRangeTo(cue);
+        return;
+      }
+      if (currentMode === 'edit' && (e.ctrlKey || e.metaKey)) {
+        toggleMultiSelect(cue);
         return;
       }
       clearMultiSelect();
@@ -863,6 +881,7 @@ function buildCueList(preserveSelection = true) {
         stopRunningStateForEmergency();
 
         // 2. 待命游標移至該 Cue，並立刻無延遲播放指定 Cue
+        if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的圓點打開才能播'); return; }
         const rawIdx = flatCueList.indexOf(cue);
         const cueIdx = rawIdx === -1 ? -1 : resolveExecutableIndex(rawIdx);
         if (cueIdx !== -1) {
@@ -870,9 +889,9 @@ function buildCueList(preserveSelection = true) {
           setStandbyIndex(cueIdx);
           liftStageBlackout();
           executeCue(runCue, true);
-          const nextIdx = getNextExecutableIndex(cueIdx);
+          const nextIdx = findGoIndex(getNextExecutableIndex(cueIdx));
           if (nextIdx < flatCueList.length) {
-            setStandbyIndex(resolveExecutableIndex(nextIdx));
+            setStandbyIndex(nextIdx);
           }
         }
       }
@@ -897,6 +916,7 @@ function buildCueList(preserveSelection = true) {
 
   topItems.forEach(c => traverse(c, 0, root.children[0] && root.children[0]._isMainWrapper ? root.children[0] : root));
   updateChainTotal();
+  prefetchCueLengths();
 
   // Restore selection
   if (preserveSelection && prevSelectedCueId) {
@@ -1031,6 +1051,14 @@ function updateCueRowUI(cue) {
 
   const nameTextEl = row.querySelector('.cue-name-text');
   if (nameTextEl) nameTextEl.textContent = cue.name || '(未命名)';
+  const noteEl = row.querySelector('.cue-note-tag');
+  if (noteEl) noteEl.textContent = cue.note ? '📝 ' + cue.note : '';
+  row.classList.toggle('cue-off', isCueOff(cue));
+  const enBtn = row.querySelector('.cue-enable');
+  if (enBtn) {
+    enBtn.textContent = cue.disabled === true ? '' : '✓';
+    enBtn.title = cue.disabled === true ? '已關閉 (GO 會跳過)，點一下打開' : '開著，點一下關閉 (不刪除，GO 會跳過)';
+  }
 
   const targetEl = row.querySelector('.cue-target');
   if (targetEl) {
@@ -1064,6 +1092,7 @@ function setStandbyIndex(idx) {
     cue._rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     updateInspector();
   }
+  updateGoNote();
 }
 
 // 這個 cue 會播聲音檔嗎？(SoundCue，或掛了聲音檔的群組)
@@ -1137,7 +1166,8 @@ function updateInspector() {
 
   // Show Mode View
   inspName.textContent = (cue.number ? `#${cue.number} ` : '') + (cue.name || '未命名 Cue');
-  inspType.textContent = isMarkGroup(cue) ? 'GroupCue (只做標記，不影響播放)' : cue.type + (cue.type === 'GroupCue' && cue.groupMode ? ` (GroupMode: ${cue.groupMode})` : '');
+  inspType.textContent = (cue.disabled === true ? '⏻ 已關閉 (GO 會跳過)　' : '') + (isMarkGroup(cue) ? 'GroupCue (只做標記，不影響播放)' : cue.type + (cue.type === 'GroupCue' && cue.groupMode ? ` (GroupMode: ${cue.groupMode})` : ''));
+  if (inspNote) inspNote.textContent = cue.note ? '📝 ' + cue.note : '';
   inspPrewait.textContent = cue.preWait > 0 ? `${parseFloat(cue.preWait).toFixed(1)}s` : '0.0s';
   inspDuration.textContent = cue.duration > 0 ? `${parseFloat(cue.duration).toFixed(1)}s` : '0.0s';
 
@@ -1152,6 +1182,7 @@ function updateInspector() {
   if (currentMode === 'edit') {
     editCueNumber.value = cue.number || '';
     editCueName.value = cue.name || '';
+    if (editCueNote) editCueNote.value = cue.note || '';
     editCueType.value = cue.type || 'GroupCue';
     editCuePrewait.value = parseFloat(cue.preWait || 0);
     editCueDuration.value = parseFloat(cue.duration || 0);
@@ -1183,6 +1214,10 @@ function bindInspectorFormInputs() {
 
     cue.number = editCueNumber.value.trim();
     cue.name = editCueName.value.trim();
+    if (editCueNote) {
+      const note = editCueNote.value.trim();
+      if (note) cue.note = note; else delete cue.note;
+    }
     cue.type = editCueType.value;
     cue.preWait = parseFloat(editCuePrewait.value) || 0;
     cue.duration = parseFloat(editCueDuration.value) || 0;
@@ -1229,6 +1264,8 @@ function bindInspectorFormInputs() {
     updateAudioRouteInspector(cue);
 
     updateCueRowUI(cue);
+    if (inspNote) inspNote.textContent = cue.note ? '📝 ' + cue.note : '';
+    updateGoNote();
   };
 
   // 音量控制軸：拉動時立刻寫進 cue，正在播的聲音也跟著變
@@ -1259,8 +1296,8 @@ function bindInspectorFormInputs() {
     });
   }
 
-  [editCueNumber, editCueName, editCuePrewait, editCueDuration, editCuePostwait, editCueTarget].forEach(input => {
-    input.addEventListener('input', onFieldChange);
+  [editCueNumber, editCueName, editCueNote, editCuePrewait, editCueDuration, editCuePostwait, editCueTarget].forEach(input => {
+    if (input) input.addEventListener('input', onFieldChange);
   });
 
   [editCueType, editCueContinue, editCueGroupMode].forEach(sel => {
@@ -1481,7 +1518,9 @@ function getCueParentAndSiblings(cue) {
 }
 
 function addNewCue(type) {
-  const selectedCue = flatCueList[standbyIndex];
+  // 多選時：「⬇ 下面」加在選取的最後一個後面，「⬆ 上面」加在第一個前面
+  const picked = getSelectedCues();
+  const selectedCue = picked.length > 1 ? (addCueAbove ? picked[0] : picked[picked.length - 1]) : flatCueList[standbyIndex];
   const { parent, siblings } = getCueParentAndSiblings(selectedCue);
 
   const newId = `cue_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
@@ -1538,6 +1577,7 @@ function addNewCue(type) {
     }
   }
 
+  clearMultiSelect();
   buildCueList(false);
   const newIndex = flatCueList.findIndex(c => c.id === newId);
   if (newIndex !== -1) setStandbyIndex(newIndex);
@@ -1551,54 +1591,71 @@ if (btnAddImage) btnAddImage.addEventListener('click', () => addNewCue('ImageCue
 btnAddFade.addEventListener('click', () => addNewCue('FadeCue'));
 btnAddStop.addEventListener('click', () => addNewCue('StopCue'));
 
-// Delete Cue
+// Delete Cue (Shift / Ctrl 多選時一次刪掉全部選取的)
 function deleteSelectedCue() {
-  const selectedCue = flatCueList[standbyIndex];
-  if (!selectedCue) return;
+  const picked = getSelectedCues();
+  if (!picked.length) return;
+  const label = (c) => `${c.number ? '#' + c.number + ' ' : ''}${c.name || '未命名'}`;
+  const msg = picked.length === 1
+    ? `確定要刪除 Cue「${label(picked[0])}」嗎？`
+    : `確定要刪除選取的 ${picked.length} 個 Cue 嗎？\n\n` + picked.slice(0, 8).map(c => '・' + label(c)).join('\n') + (picked.length > 8 ? `\n…還有 ${picked.length - 8} 個` : '');
+  if (!confirm(msg)) return;
 
-  if (!confirm(`確定要刪除 Cue「${selectedCue.number ? '#' + selectedCue.number + ' ' : ''}${selectedCue.name || '未命名'}」嗎？`)) {
-    return;
-  }
+  const firstIdx = flatCueList.indexOf(picked[0]);
+  picked.forEach(c => {
+    const { siblings } = getCueParentAndSiblings(c);
+    const idx = siblings.indexOf(c);
+    if (idx !== -1) siblings.splice(idx, 1);
+  });
 
-  const { siblings } = getCueParentAndSiblings(selectedCue);
-  const idx = siblings.indexOf(selectedCue);
-  if (idx !== -1) {
-    siblings.splice(idx, 1);
-  }
-
-  const nextIdx = Math.max(0, standbyIndex - 1);
+  clearMultiSelect();
+  const nextIdx = Math.max(0, firstIdx - 1);
   buildCueList(false);
   if (flatCueList.length > 0) {
     setStandbyIndex(Math.min(nextIdx, flatCueList.length - 1));
   }
-  showToast('已刪除 Cue');
+  showToast(picked.length === 1 ? '已刪除 Cue' : `已刪除 ${picked.length} 個 Cue`);
 }
 btnCueDelete.addEventListener('click', deleteSelectedCue);
 
-// Duplicate Cue
+// Duplicate Cue (多選時一起複製，複製品依原順序放在同一層最後一個選取的後面)
 function duplicateSelectedCue() {
-  const selectedCue = flatCueList[standbyIndex];
-  if (!selectedCue) return;
+  const picked = getSelectedCues();
+  if (!picked.length) return;
 
   function cloneNode(node) {
-    const copy = JSON.parse(JSON.stringify(node));
-    copy.id = `cue_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    if (copy.name) copy.name += ' (複製)';
-    if (copy.children && copy.children.length) {
-      copy.children = copy.children.map(cloneNode);
-    }
+    const copy = JSON.parse(JSON.stringify(node, (k, v) => (typeof k === 'string' && k.startsWith('_') ? undefined : v)));
+    (function reid(n, top) {
+      n.id = newCueId();
+      if (top && n.name) n.name += ' (複製)';
+      (n.children || []).forEach(ch => reid(ch, false));
+    })(copy, true);
     return copy;
   }
 
-  const cloned = cloneNode(selectedCue);
-  const { siblings } = getCueParentAndSiblings(selectedCue);
-  const curIdx = siblings.indexOf(selectedCue);
-  siblings.splice(curIdx + 1, 0, cloned);
+  // 同一層的放在一起：複製品接在那一層最後一個選取的後面
+  const byList = new Map();
+  picked.forEach(c => {
+    const { siblings } = getCueParentAndSiblings(c);
+    if (!byList.has(siblings)) byList.set(siblings, []);
+    byList.get(siblings).push(c);
+  });
+  const clones = [];
+  byList.forEach((items, siblings) => {
+    const copies = items.map(cloneNode);
+    const at = Math.max(...items.map(c => siblings.indexOf(c)));
+    siblings.splice(at + 1, 0, ...copies);
+    clones.push(...copies);
+  });
 
+  clearMultiSelect();
   buildCueList(false);
-  const newIndex = flatCueList.findIndex(c => c.id === cloned.id);
+  const newIndex = flatCueList.findIndex(c => c.id === clones[0].id);
   if (newIndex !== -1) setStandbyIndex(newIndex);
-  showToast('已複製 Cue');
+  if (clones.length > 1) {
+    clones.forEach(c => { multiSelIds.add(c.id); if (c._rowEl) c._rowEl.classList.add('multi-selected'); });
+  }
+  showToast(clones.length === 1 ? '已複製 Cue' : `已複製 ${clones.length} 個 Cue`);
 }
 btnCueDuplicate.addEventListener('click', duplicateSelectedCue);
 
@@ -1953,7 +2010,7 @@ function getFollowDriver(cue) {
     const hit = kids.find(k => k.id === cue.followCueId);
     if (hit) return hit;
   }
-  const media = kids.filter(isMediaCue);
+  const media = kids.filter(k => isMediaCue(k) && !isCueOff(k));
   return media.length ? media[media.length - 1] : null;
 }
 
@@ -1974,14 +2031,13 @@ function markCueDone(c) {
 function followToNext(cue) {
   const idx = flatCueList.indexOf(cue);
   if (idx < 0) return;
-  const rawNext = getNextExecutableIndex(idx);
-  if (rawNext >= flatCueList.length) return;
-  const nextIdx = resolveExecutableIndex(rawNext);
+  const nextIdx = findGoIndex(getNextExecutableIndex(idx));
+  if (nextIdx >= flatCueList.length) return;
   const next = flatCueList[nextIdx];
   markCueDone(cue);
   executeCue(next);
-  const afterIdx = getNextExecutableIndex(nextIdx);
-  setStandbyIndex(afterIdx < flatCueList.length ? resolveExecutableIndex(afterIdx) : nextIdx);
+  const afterIdx = findGoIndex(getNextExecutableIndex(nextIdx));
+  setStandbyIndex(afterIdx < flatCueList.length ? afterIdx : nextIdx);
 }
 
 // 某個影片/聲音 cue 播完了
@@ -1994,6 +2050,7 @@ function onMediaCueEnded(cueId) {
 
 function executeCue(cue, forceImmediate = false) {
   if (!cue) return;
+  if (cue.disabled === true) return; // 關掉的 cue：留在清單上，但不播
   getAudioContext();
 
   const row = cue._rowEl;
@@ -2004,12 +2061,16 @@ function executeCue(cue, forceImmediate = false) {
   }
 
   const delayMs = forceImmediate ? 0 : ((cue.preWait || 0) * 1000);
+  if (delayMs > 0) pendingCues.add(cue.id);
   scheduleTimer(() => {
+    pendingCues.delete(cue.id);
     runCueAction(cue, forceImmediate);
   }, delayMs);
 }
 
-function runCueAction(cue, forceImmediate = false) {
+// offset：從這個 cue 的第幾秒開始 (點進度條跳著播時用)，0 = 從頭
+function runCueAction(cue, forceImmediate = false, offset = 0) {
+  startCueRun(cue, offset);
   const ctx = getAudioContext();
 
   const target = (cue.fileTarget || '').trim();
@@ -2028,7 +2089,9 @@ function runCueAction(cue, forceImmediate = false) {
       return;
     }
     if (cue.children && cue.children.length) {
-      if (cue.groupMode === 3) {
+      if (offset > 0) {
+        startChildrenAt(cue, offset);
+      } else if (cue.groupMode === 3) {
         // GroupMode 3: Start all children simultaneously
         cue.children.forEach(child => executeCue(child, forceImmediate));
       } else {
@@ -2038,15 +2101,15 @@ function runCueAction(cue, forceImmediate = false) {
     }
     // FALLBACK: If GroupCue also has a fileTarget, play it!
     if (target && target !== '$null') {
-      if (isAudio) playSoundCue(cue);
-      else if (isVideo || isImage) playVideoCue(cue);
+      if (isAudio) playSoundCue(cue, offset);
+      else if (isVideo || isImage) playVideoCue(cue, offset);
     }
   }
   else if (cue.type === 'SoundCue' || cue.type === 'AudioCue') {
-    playSoundCue(cue);
+    playSoundCue(cue, offset);
   }
   else if (cue.type === 'VideoCue') {
-    playVideoCue(cue);
+    playVideoCue(cue, offset);
   }
   else if (cue.type === 'ImageCue') {
     playImageCue(cue);
@@ -2065,9 +2128,8 @@ function runCueAction(cue, forceImmediate = false) {
     if (!isInsideSimultaneousGroup) {
       const postDelayMs = (cue.postWait || 0) * 1000;
       scheduleTimer(() => {
-        const rawNext = getNextExecutableIndex(flatCueList.indexOf(cue));
-        if (rawNext < flatCueList.length) {
-          const nextIdx = resolveExecutableIndex(rawNext);
+        const nextIdx = findGoIndex(getNextExecutableIndex(flatCueList.indexOf(cue)));
+        if (nextIdx < flatCueList.length) {
           setStandbyIndex(nextIdx);
           executeCue(flatCueList[nextIdx]);
         }
@@ -2088,7 +2150,7 @@ function runCueAction(cue, forceImmediate = false) {
         const isInsideSimultaneousGroup = isInsideSimultaneous(cue);
         if (!isInsideSimultaneousGroup) followToNext(cue);
       }
-    }, cue.duration * 1000);
+    }, Math.max(0, cue.duration - offset) * 1000);
   } else if (isFollowOnEnd(cue)) {
     // 沒填秒數：等影片/聲音播完就接下一個
     const isInsideSimultaneousGroup = isInsideSimultaneous(cue);
@@ -2134,7 +2196,7 @@ function attachCueClip(el, cue) {
   return el;
 }
 
-function playSoundCue(cue) {
+function playSoundCue(cue, offset = 0) {
   if (!cue.fileTarget || cue.fileTarget === '$null') return;
 
   // 若此前已有同 Cue 音訊在播放中，立即停止並釋放舊實例，杜絕聲音重疊堆疊
@@ -2150,12 +2212,30 @@ function playSoundCue(cue) {
   }
 
   const mediaUrl = getMediaUrl(cue.fileTarget);
-  const audio = new Audio(CueClip.withStartFragment(mediaUrl, CueClip.getClipEdit(cue)));
+  const edit = CueClip.getClipEdit(cue);
+  const startAt = clipStartTime(cue, edit, offset);
+  // 聲音分散到幾個本機位址讀檔：同一個位址瀏覽器最多同時開 6 個檔，
+  // 一個 GO 有 7、8 個檔 (分軌＋click＋影片) 時，後面的會排不到 (例如 V26 有聲沒畫面)
+  const playUrl = spreadMediaUrl(mediaUrl);
+  const audio = new Audio();
+  if (playUrl !== mediaUrl) audio.crossOrigin = 'anonymous';
+  audio.src = startFragment(playUrl, startAt);
+  seekWhenReady(audio, startAt);
   attachCueClip(audio, cue);
   allActiveAudios.add(audio);
   runningAudios.set(cue.id, audio);
 
+  let retried = false;
   audio.onerror = () => {
+    // 換位址讀不到時，改回原本的位址再試一次
+    if (!retried && playUrl !== mediaUrl && runningAudios.get(cue.id) === audio) {
+      retried = true;
+      audio.removeAttribute('crossorigin');
+      audio.src = startFragment(mediaUrl, startAt);
+      seekWhenReady(audio, startAt);
+      audio.play().catch(e => console.warn('Audio play error:', e));
+      return;
+    }
     showToast(`⚠️ 聲音檔播不出來（找不到或格式不支援）：${cue.fileTarget}`, 7000);
   };
   audio.play().catch(e => console.warn('Audio play error:', e));
@@ -2181,8 +2261,10 @@ function getCueCrossfade(cue) {
   return Number.isFinite(v) && v >= 0 ? v : DEFAULT_CROSSFADE_SECONDS;
 }
 
-function playVideoCue(cue) {
+function playVideoCue(cue, offset = 0) {
   if (!cue.fileTarget || cue.fileTarget === '$null') return;
+  const startAt = clipStartTime(cue, CueClip.getClipEdit(cue), offset);
+  currentVisualCueId = cue.id;
 
   const target = cue.fileTarget.toLowerCase();
   const mediaUrl = getMediaUrl(cue.fileTarget);
@@ -2200,7 +2282,8 @@ function playVideoCue(cue) {
         fadeInDuration: getCueCrossfade(cue),
         clip: CueClip.getClipEdit(cue), // 主音量、音量線、剪頭尾、聲音淡入淡出
         playId,
-        loop: cue.loop === true
+        loop: cue.loop === true,
+        startAt // 從檔案第幾秒開始 (剪頭或點進度條跳著播)
       }));
     }
     // If stage screen is not connected, play audio locally so operator hears it
@@ -2217,7 +2300,8 @@ function playVideoCue(cue) {
         runningAudios.delete(cue.id);
       }
 
-      const audio = new Audio(CueClip.withStartFragment(mediaUrl, CueClip.getClipEdit(cue)));
+      const audio = new Audio(startFragment(mediaUrl, startAt));
+      seekWhenReady(audio, startAt);
       audio.loop = cue.loop === true;
       attachCueClip(audio, cue);
       allActiveAudios.add(audio);
@@ -2250,6 +2334,7 @@ function playVideoCue(cue) {
 
 function playImageCue(cue) {
   if (!cue.fileTarget || cue.fileTarget === '$null') return;
+  currentVisualCueId = cue.id;
   const mediaUrl = getMediaUrl(cue.fileTarget);
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
@@ -2271,6 +2356,7 @@ function executeFadeCue(cue) {
   // fadeTarget: 'all' (預設，聲音和畫面) / 'audio' (只有聲音) / 'visual' (只有畫面)
   const fadeTarget = cue.fadeTarget === 'audio' || cue.fadeTarget === 'visual' ? cue.fadeTarget : 'all';
 
+  if (fadeTarget !== 'audio' && !isFadeIn && targetOpacity === 0 && stopWhenDone) currentVisualCueId = null;
   if (fadeTarget !== 'audio' && ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({
       type: 'STAGE_FADE',
@@ -2346,6 +2432,7 @@ function executeFadeCue(cue) {
 }
 
 function executeStopCue(cue) {
+  resetCueRuns();
   // 1. 清除所有漸層調整排程
   activeIntervals.forEach(id => clearInterval(id));
   activeIntervals.clear();
@@ -2371,6 +2458,7 @@ function stopClipEditorPreview() {
 }
 
 function panic() {
+  resetCueRuns();
   console.warn('🚨 PANIC TRIGGERED!');
   stopClipEditorPreview();
   // 1. 清除所有計時器與間隔任務
@@ -2422,6 +2510,7 @@ function panic() {
 }
 
 function stopRunningStateForEmergency() {
+  resetCueRuns();
   // 1. 清除所有計時器與間隔任務 (Pre-wait, post-wait, continue, intervals)
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
@@ -2470,6 +2559,7 @@ function stopRunningStateForEmergency() {
 }
 
 function stopAndReset() {
+  resetCueRuns();
   stopClipEditorPreview();
   // 1. 清除所有計時器與間隔任務
   activeTimers.forEach(id => clearTimeout(id));
@@ -2529,8 +2619,9 @@ function stopAndReset() {
 function triggerGo() {
   if (standbyIndex < 0 || standbyIndex >= flatCueList.length) return;
 
-  // 待命在標記群組上：GO 它裡面第一個 cue
-  const execIdx = resolveExecutableIndex(standbyIndex);
+  // 待命在標記群組上：GO 它裡面第一個 cue；關掉的 cue 跳過
+  const execIdx = findGoIndex(standbyIndex);
+  if (execIdx >= flatCueList.length) { showToast('後面沒有可以 GO 的 cue (都關掉了)'); return; }
   if (execIdx !== standbyIndex) setStandbyIndex(execIdx);
   const cueToExecute = flatCueList[standbyIndex];
   liftStageBlackout();
@@ -2539,6 +2630,7 @@ function triggerGo() {
   // 並把上一個 GO 的列標成已結束 (聲音、畫面的淡出由這個 GO 的淡化處理)
   activeTimers.forEach(id => clearTimeout(id));
   activeTimers.clear();
+  pendingCues.clear();
   clearEndFollows();
   flatCueList.forEach(c => {
     if (c._rowEl && c._rowEl.classList.contains('running')) {
@@ -2550,9 +2642,9 @@ function triggerGo() {
 
   executeCue(cueToExecute);
 
-  const nextIdx = getNextExecutableIndex(standbyIndex);
+  const nextIdx = findGoIndex(getNextExecutableIndex(standbyIndex));
   if (nextIdx < flatCueList.length) {
-    setStandbyIndex(resolveExecutableIndex(nextIdx));
+    setStandbyIndex(nextIdx);
   }
 }
 
@@ -3226,21 +3318,51 @@ function clearMultiSelect() {
   });
   multiSelIds.clear();
 }
+// Shift+點選：從目前選取的拉到點的這一個 (同一層就選同一層，不同層就照清單順序全選)
 function selectRangeTo(cue) {
   const anchor = flatCueList[standbyIndex];
   const idx = flatCueList.indexOf(cue);
-  if (!anchor || anchor._parent !== cue._parent) {
-    clearMultiSelect();
-    setStandbyIndex(idx);
-    if (anchor && anchor !== cue) showToast('多選只能選同一層的 Cue (同一個群組裡)');
-    return;
+  if (!anchor || idx === -1) { clearMultiSelect(); setStandbyIndex(idx); return; }
+  let range;
+  if (anchor._parent === cue._parent) {
+    const { siblings } = getCueParentAndSiblings(anchor);
+    const a = siblings.indexOf(anchor), b = siblings.indexOf(cue);
+    range = siblings.slice(Math.min(a, b), Math.max(a, b) + 1);
+  } else {
+    const a = flatCueList.indexOf(anchor);
+    range = flatCueList.slice(Math.min(a, idx), Math.max(a, idx) + 1);
   }
-  const { siblings } = getCueParentAndSiblings(anchor);
-  const a = siblings.indexOf(anchor), b = siblings.indexOf(cue);
   clearMultiSelect();
-  siblings.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(c => {
+  range.forEach(c => {
     multiSelIds.add(c.id);
     if (c._rowEl) c._rowEl.classList.add('multi-selected');
+  });
+}
+
+// Ctrl+點選：一個一個加進 / 拿出多選
+function toggleMultiSelect(cue) {
+  const anchor = flatCueList[standbyIndex];
+  if (multiSelIds.size === 0 && anchor && anchor !== cue) {
+    multiSelIds.add(anchor.id);
+    if (anchor._rowEl) anchor._rowEl.classList.add('multi-selected');
+  }
+  if (multiSelIds.has(cue.id)) {
+    multiSelIds.delete(cue.id);
+    if (cue._rowEl) cue._rowEl.classList.remove('multi-selected');
+  } else {
+    multiSelIds.add(cue.id);
+    if (cue._rowEl) cue._rowEl.classList.add('multi-selected');
+  }
+}
+
+// 目前選取的 cue (多選時全部，否則就是待命的這一個)，照清單順序；
+// 群組和它裡面的子項都選到時只算群組
+function getSelectedCues() {
+  let list = multiSelIds.size ? flatCueList.filter(c => multiSelIds.has(c.id)) : [flatCueList[standbyIndex]].filter(Boolean);
+  const ids = new Set(list.map(c => c.id));
+  return list.filter(c => {
+    for (let p = c._parent; p; p = p._parent) if (ids.has(p.id)) return false;
+    return true;
   });
 }
 
@@ -3366,7 +3488,7 @@ function moveCueTo(dragId, target, pos) {
 function initRowDrag(row, cue) {
   row.draggable = currentMode === 'edit';
   row.addEventListener('dragstart', (e) => {
-    if (currentMode !== 'edit') { e.preventDefault(); return; }
+    if (currentMode !== 'edit' || barPressed) { e.preventDefault(); return; }
     dragCueId = cue.id;
     e.dataTransfer.effectAllowed = 'move';
     try { e.dataTransfer.setData('text/x-cue-id', cue.id); } catch (err) {}
@@ -3771,3 +3893,369 @@ function onRouteFieldChange() {
 // Initialize
 connectWebSocket();
 loadProject();
+
+
+// =============================================================================
+// 第十二輪：關閉 cue、進度條、點進度條直接播、GO 下方的備註、讀檔位址分散
+// =============================================================================
+
+// ---- 關閉的 cue：留在清單上，GO 跳過 ----
+function isCueOff(cue) {
+  for (let c = cue; c; c = c._parent) {
+    if (c.disabled === true) return true;
+  }
+  return false;
+}
+
+// 跳過整個 cue (含它裡面的子項)
+function skipSubtree(i) {
+  const c = flatCueList[i];
+  if (!c) return i + 1;
+  let j = i + 1;
+  while (j < flatCueList.length && flatCueList[j]._depth > c._depth) j++;
+  return j;
+}
+
+// 從 idx 開始，找真正要 GO 的那一個：關掉的跳過，標記群組進到裡面第一個
+function findGoIndex(idx) {
+  let i = idx;
+  let guard = 0;
+  while (i >= 0 && i < flatCueList.length && guard++ < 100000) {
+    const c = flatCueList[i];
+    if (isCueOff(c)) { i = skipSubtree(i); continue; }
+    if (isMarkGroup(c) && i + 1 < flatCueList.length && flatCueList[i + 1]._parent === c) { i++; continue; }
+    return i;
+  }
+  return i;
+}
+
+function toggleCueOff(cue) {
+  if (!cue) return;
+  const targets = (multiSelIds.size > 1 && multiSelIds.has(cue.id)) ? getSelectedCues() : [cue];
+  const turnOff = cue.disabled !== true;
+  targets.forEach(c => { if (turnOff) c.disabled = true; else delete c.disabled; });
+  buildCueList(true);
+  targets.forEach(c => { if (multiSelIds.has(c.id) && c._rowEl) c._rowEl.classList.add('multi-selected'); });
+  const what = targets.length === 1 ? `「${cueShortLabel(targets[0])}」` : `${targets.length} 個 cue`;
+  showToast(turnOff ? `⏻ 已關閉 ${what}：留在清單上，GO 會跳過` : `✓ 已打開 ${what}`);
+}
+
+const btnCueToggleOff = document.getElementById('btn-cue-toggle-off');
+if (btnCueToggleOff) btnCueToggleOff.addEventListener('click', () => {
+  const picked = getSelectedCues();
+  if (picked.length) toggleCueOff(picked[0]);
+});
+
+// ---- GO 下方：下一個 GO 的 cue 與它的備註 ----
+function cueShortLabel(cue) {
+  if (!cue) return '';
+  const m = (cue.name || '').match(/[VS]\d+[A-Za-z]?\d*/);
+  if (m) return m[0];
+  return cue.number ? '#' + cue.number : (cue.name || '');
+}
+
+function cueNoteOf(cue) {
+  if (!cue) return '';
+  if (cue.note) return cue.note;
+  let found = '';
+  (function walk(c) {
+    (c.children || []).forEach(ch => {
+      if (found || ch.disabled === true) return;
+      if (ch.note) found = ch.note;
+      else walk(ch);
+    });
+  })(cue);
+  return found;
+}
+
+function updateGoNote() {
+  if (!goNoteEl) return;
+  if (!projectData || !flatCueList.length) { goNoteEl.innerHTML = ''; return; }
+  const cue = flatCueList[findGoIndex(standbyIndex)];
+  if (!cue) { goNoteEl.innerHTML = ''; goNoteEl.title = '後面沒有可以 GO 的 cue'; return; }
+  const note = cueNoteOf(cue);
+  goNoteEl.innerHTML = `<b>${escapeHtml(cueShortLabel(cue))}</b>${note ? escapeHtml(note) : '<span style="opacity:.55">（沒有備註）</span>'}`;
+  goNoteEl.title = `下一個 GO：${cue.number ? '#' + cue.number + ' ' : ''}${cue.name || ''}${note ? '\n備註：' + note : ''}`;
+}
+
+// ---- 長度 ----
+function cachedPlayLength(cue) {
+  if (!isMediaCue(cue)) return null;
+  const full = mediaLengthCache.get(getMediaUrl(cue.fileTarget));
+  if (full === undefined || full === null) return null;
+  const edit = CueClip.getClipEdit(cue);
+  const start = edit && edit.trimStart > 0 ? edit.trimStart : 0;
+  const end = edit && edit.trimEnd > 0 ? Math.min(edit.trimEnd, full) : full;
+  return Math.max(0, end - start);
+}
+
+// 一個 cue 從開始到結束多長 (秒)；群組 = 子項裡最晚結束的 (含 Pre-wait)
+async function cueLengthOf(cue) {
+  if (!cue) return null;
+  if (cue.type === 'FadeCue') return cue.duration > 0 ? cue.duration : 3;
+  if (cue.type === 'StopCue') return 0;
+  if (cue.type === 'GroupCue') {
+    if (isMarkGroup(cue)) return null;
+    if (cue.duration > 0) return cue.duration;
+    const kids = (cue.children || []).filter(k => k.disabled !== true);
+    const lens = await Promise.all(kids.map(k => cueLengthOf(k)));
+    let total = null;
+    if (cue.groupMode === 3) {
+      kids.forEach((k, i) => {
+        if (lens[i] === null) return;
+        const end = (k.preWait || 0) + lens[i];
+        if (total === null || end > total) total = end;
+      });
+    } else {
+      kids.forEach((k, i) => { total = (total || 0) + (k.preWait || 0) + (lens[i] || 0); });
+    }
+    if (isMediaCue(cue)) {
+      const own = await getCuePlayLength(cue);
+      if (own !== null && (total === null || own > total)) total = own;
+    }
+    return total;
+  }
+  if (isMediaCue(cue)) return getCuePlayLength(cue);
+  return null;
+}
+
+// 開專案後在背景把每個檔案的長度讀起來 (一次兩個，不搶播放)
+let prefetchSeq = 0;
+function prefetchCueLengths() {
+  const seq = ++prefetchSeq;
+  const urls = [...new Set(flatCueList.filter(isMediaCue).map(c => getMediaUrl(c.fileTarget)))]
+    .filter(u => !mediaLengthCache.has(u));
+  let next = 0;
+  const worker = async () => {
+    while (seq === prefetchSeq && next < urls.length) {
+      const u = urls[next++];
+      await measureMediaLength(u);
+    }
+  };
+  setTimeout(() => { worker(); worker(); }, 1500);
+}
+
+// ---- 進度 ----
+function startCueRun(cue, offset = 0) {
+  if (!cue || isMarkGroup(cue) || cue.type === 'StopCue') return;
+  const run = { t0: performance.now() - (offset || 0) * 1000, len: null, loop: cue.loop === true };
+  if (cue.type === 'FadeCue') run.len = cue.duration > 0 ? cue.duration : 3;
+  cueRuns.set(cue.id, run);
+  if (run.len === null) {
+    cueLengthOf(cue).then(len => { if (cueRuns.get(cue.id) === run) run.len = len; }).catch(() => {});
+  }
+}
+
+function endCueRun(id) {
+  const run = cueRuns.get(id);
+  const c = findCueById(id);
+  if (run && !(c && c.loop === true)) cueRuns.delete(id);
+}
+
+function resetCueRuns() {
+  cueRuns.clear();
+  pendingCues.clear();
+  currentVisualCueId = null;
+  updateProgressBars();
+}
+
+// 這個 cue 現在還在播嗎？播到哪 (0–1)？
+function cueRunState(cue, now, memo) {
+  if (memo.has(cue.id)) return memo.get(cue.id);
+  let st = { active: false, frac: 0 };
+  memo.set(cue.id, st);
+  const run = cueRuns.get(cue.id);
+  const pending = pendingCues.has(cue.id);
+  if (run) {
+    const elapsed = (now - run.t0) / 1000;
+    const len = run.len;
+    const el = runningAudios.get(cue.id);
+    if (cue.type === 'GroupCue') {
+      let kidActive = false;
+      (function walk(c) {
+        (c.children || []).forEach(ch => {
+          if (kidActive) return;
+          if (pendingCues.has(ch.id) || cueRunState(ch, now, memo).active) kidActive = true;
+          else walk(ch);
+        });
+      })(cue);
+      if (el) kidActive = true;
+      const within = !(len > 0) || elapsed < len + 0.5;
+      st = { active: kidActive && within, frac: len > 0 ? Math.min(1, elapsed / len) : 0 };
+    } else if (el) {
+      const edit = CueClip.getClipEdit(cue);
+      const base = edit && edit.trimStart > 0 ? edit.trimStart : 0;
+      const pos = Math.max(0, (Number(el.currentTime) || 0) - base);
+      st = { active: true, frac: len > 0 ? Math.min(1, pos / len) : 0 };
+    } else if (cue.type === 'SoundCue' || cue.type === 'AudioCue') {
+      st = { active: false, frac: 0 };
+    } else if (cue.type === 'VideoCue') {
+      const onStage = currentVisualCueId === cue.id;
+      const done = len > 0 && !run.loop && elapsed >= len + 0.5;
+      st = { active: onStage && !done, frac: len > 0 ? (run.loop ? (elapsed % len) / len : Math.min(1, elapsed / len)) : 0 };
+    } else if (cue.type === 'ImageCue') {
+      st = { active: currentVisualCueId === cue.id, frac: 1 };
+    } else if (cue.type === 'FadeCue') {
+      st = { active: elapsed < (len || 0), frac: len > 0 ? Math.min(1, elapsed / len) : 1 };
+    }
+  } else if (pending) {
+    st = { active: true, frac: 0, pending: true };
+  }
+  memo.set(cue.id, st);
+  return st;
+}
+
+const filledRows = new Set();
+function updateProgressBars() {
+  const now = performance.now();
+  const memo = new Map();
+  const shown = new Set();
+  cueRuns.forEach((run, id) => {
+    const cue = findCueById(id);
+    if (!cue) { cueRuns.delete(id); return; }
+    const st = cueRunState(cue, now, memo);
+    if (!st.active) { cueRuns.delete(id); return; }
+    const fill = cue._rowEl && cue._rowEl.querySelector('.cue-progress-fill');
+    if (fill) { fill.style.width = (Math.max(0, Math.min(1, st.frac)) * 100).toFixed(2) + '%'; shown.add(cue._rowEl); }
+  });
+  filledRows.forEach(row => {
+    if (!shown.has(row)) {
+      const fill = row.querySelector('.cue-progress-fill');
+      if (fill) fill.style.width = '0';
+    }
+  });
+  filledRows.clear();
+  shown.forEach(r => filledRows.add(r));
+}
+setInterval(updateProgressBars, 100);
+
+// ---- 點進度條：從那一點直接播 ----
+function markRunning(c) {
+  if (c && c._rowEl) {
+    c._rowEl.classList.add('running');
+    const statusIcon = document.getElementById(`status-${c.id}`);
+    if (statusIcon) statusIcon.textContent = '▶️';
+  }
+}
+
+function clipStartTime(cue, edit, offset) {
+  const base = edit && edit.trimStart > 0 ? edit.trimStart : 0;
+  if (!(offset > 0)) return base;
+  let o = offset;
+  if (cue && cue.loop === true) {
+    const len = cachedPlayLength(cue);
+    if (len > 0) o = o % len;
+  }
+  return base + o;
+}
+
+function startFragment(url, t) {
+  const bare = (url || '').split('#')[0];
+  return t > 0 ? `${bare}#t=${t.toFixed(3)}` : bare;
+}
+
+// #t= 沒作用時，讀到檔頭再跳過去
+function seekWhenReady(el, t) {
+  if (!(t > 0)) return;
+  el.addEventListener('loadedmetadata', () => {
+    if (Math.abs((Number(el.currentTime) || 0) - t) > 0.3) {
+      try { el.currentTime = t; } catch (e) {}
+    }
+  }, { once: true });
+}
+
+// 群組從第 T 秒開始：已經過了的淡化/停止跳過，還沒到的照剩下的時間等，正在播的從中間開始
+function startChildrenAt(group, T) {
+  const kids = (group.children || []).filter(k => k.disabled !== true);
+  if (group.groupMode !== 3 && !isMarkGroup(group)) {
+    if (kids[0]) { markRunning(kids[0]); runCueAction(kids[0], false, T); }
+    return;
+  }
+  kids.forEach(child => {
+    const d = child.preWait || 0;
+    if (T < d) {
+      markRunning(child);
+      pendingCues.add(child.id);
+      scheduleTimer(() => { pendingCues.delete(child.id); runCueAction(child, false, 0); }, (d - T) * 1000);
+      return;
+    }
+    if (child.type === 'FadeCue' || child.type === 'StopCue') return;
+    const into = T - d;
+    const len = child.type === 'GroupCue' ? null : cachedPlayLength(child);
+    if (len !== null && len > 0 && into >= len && child.loop !== true) return; // 這一個已經播完了
+    markRunning(child);
+    runCueAction(child, false, into);
+  });
+}
+
+async function playFromProgressBar(cue, frac) {
+  if (!projectData || !cue) return;
+  if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的圓點打開才能播'); return; }
+  if (isMarkGroup(cue)) { showToast('標記群組不能跳著播，請點裡面 cue 的進度條'); return; }
+  const len = await cueLengthOf(cue);
+  let t = len > 0 ? frac * len : 0;
+  // 點的是群組裡的子項：換算成整個 GO 的時間，整組一起跳過去
+  // (例如點 V26 的進度條，歌也從同一點一起播，不會只剩畫面)
+  let top = cue;
+  for (let p = playbackParent(top); p && p !== projectData.rootCue && !p._isMainWrapper && p.type === 'GroupCue'; p = playbackParent(top)) {
+    if (p.groupMode !== 3) break;
+    t += (top.preWait || 0);
+    top = p;
+  }
+  if (top !== cue) await cueLengthOf(top); // 先把同組每個檔的長度讀好
+  stopRunningStateForEmergency();
+  const idx = flatCueList.indexOf(top);
+  if (idx === -1) return;
+  setStandbyIndex(idx);
+  liftStageBlackout();
+  markRunning(top);
+  if (t > 0) runCueAction(top, false, t);
+  else runCueAction(top, false, 0);
+  const nextIdx = findGoIndex(getNextExecutableIndex(idx));
+  if (nextIdx < flatCueList.length) setStandbyIndex(nextIdx);
+  showToast(`▶️ ${cueShortLabel(top)} 從 ${formatLength(t)} 開始播` + (len > 0 ? '' : '（讀不到長度，從頭播）'));
+}
+
+function initRowExtras(row, cue) {
+  const en = row.querySelector('.cue-enable');
+  if (en) {
+    en.addEventListener('mousedown', e => e.stopPropagation());
+    en.addEventListener('click', e => { e.stopPropagation(); toggleCueOff(cue); });
+    en.addEventListener('dblclick', e => e.stopPropagation());
+  }
+  const bar = row.querySelector('.cue-progress');
+  if (!bar) return;
+  const hover = bar.querySelector('.cue-progress-hover');
+  const fracOf = (e) => {
+    const r = bar.getBoundingClientRect();
+    return r.width > 0 ? Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) : 0;
+  };
+  bar.addEventListener('mousedown', e => { barPressed = true; e.stopPropagation(); });
+  bar.addEventListener('dblclick', e => e.stopPropagation());
+  bar.addEventListener('mouseenter', () => { cueLengthOf(cue).then(l => { cue._barLen = l; }).catch(() => {}); });
+  bar.addEventListener('mousemove', e => {
+    const f = fracOf(e);
+    if (hover) hover.style.left = (f * 100).toFixed(1) + '%';
+    const l = cue._barLen;
+    bar.title = l > 0 ? `點一下：從 ${formatLength(f * l)} 開始播 (全長 ${formatLength(l)})` : '點一下：從這一點直接播放';
+  });
+  bar.addEventListener('click', e => {
+    e.stopPropagation();
+    playFromProgressBar(cue, fracOf(e));
+  });
+}
+document.addEventListener('mouseup', () => { barPressed = false; });
+
+// ---- 讀檔位址分散 ----
+// 瀏覽器對同一個位址最多同時開 6 個檔。上太空那個 GO 有 6 軌分軌＋click＋影片，
+// 舞台的 V26 排不到，就會有歌沒畫面。所以聲音分散到幾個本機位址 (都是這台電腦)，
+// 舞台影片另外用自己的位址。讀不到時自動改回原本的位址。
+const SPREAD_HOSTS = ['a1.localhost', 'a2.localhost', 'a3.localhost'];
+let spreadSeq = 0;
+function spreadMediaUrl(url) {
+  if (!url || !url.startsWith('/media/')) return url;
+  const h = location.hostname;
+  if (h !== 'localhost' && h !== '127.0.0.1') return url;
+  const host = SPREAD_HOSTS[spreadSeq++ % SPREAD_HOSTS.length];
+  return `${location.protocol}//${host}${location.port ? ':' + location.port : ''}${url}`;
+}
