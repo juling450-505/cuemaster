@@ -336,7 +336,7 @@ main {
 /* Cue Table Header */
 .cue-table-header {
   display: grid;
-  grid-template-columns: 26px 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
+  grid-template-columns: 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
   background-color: #17181c;
   border-bottom: 1px solid var(--border-color);
   font-size: 0.74rem;
@@ -356,7 +356,7 @@ main {
 
 .cue-row {
   display: grid;
-  grid-template-columns: 26px 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
+  grid-template-columns: 36px 64px 64px 68px 68px 56px 1fr 200px 150px;
   align-items: center;
   padding: 6px 12px;
   border-bottom: 1px solid #1f2127;
@@ -1572,18 +1572,12 @@ footer.inspector.collapsed .inspector-bar { margin-bottom: 0; }
 /* =========================================================================
    第十二輪：開關、進度條、備註
    ========================================================================= */
-/* 每列最前面的開 / 關 */
-.cue-enable {
-  width: 18px; height: 18px; padding: 0; border-radius: 50%;
-  border: 2px solid #22c55e; background: #22c55e; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 10px; color: #0b1a10; line-height: 1;
-}
-.cue-enable:hover { filter: brightness(1.2); }
-.cue-row.cue-off .cue-enable { background: transparent; border-color: #52525b; color: #71717a; }
-.cue-row.cue-off > div:not(.cue-enable-cell) { opacity: 0.38; }
+/* 每列最前面的 ⏸️ 鈕 = 開 / 關 (播放中也能按)；關掉的變灰 */
+.cue-status-icon { cursor: pointer; border-radius: 4px; }
+.cue-status-icon:hover { background: rgba(56, 189, 248, 0.18); }
+.cue-row.cue-off > div { opacity: 0.38; }
+.cue-row.cue-off > .cue-status-icon { opacity: 1; filter: grayscale(1) brightness(0.7); }
 .cue-row.cue-off .cue-name-text { text-decoration: line-through; }
-.cue-enable-cell { display: flex; align-items: center; justify-content: center; }
 
 /* 進度條：整條灰色，播放進度綠色；點任一點就從那裡播 */
 .cue-progress {

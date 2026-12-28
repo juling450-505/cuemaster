@@ -799,7 +799,7 @@ function buildCueList(preserveSelection = true) {
       row.style.paddingLeft = Math.max(0, 12 - rowOffL) + 'px';
       row.style.paddingRight = Math.max(0, 12 - rowOffR) + 'px';
       const extra = Math.max(0, rowOffL - 12);
-      if (extra > 0) row.style.gridTemplateColumns = `26px ${Math.max(12, 36 - extra)}px 64px 64px 68px 68px 56px 1fr 200px 150px`;
+      if (extra > 0) row.style.gridTemplateColumns = `${Math.max(12, 36 - extra)}px 64px 64px 68px 68px 56px 1fr 200px 150px`;
     }
     cue._offL = rowOffL;
     cue._offR = rowOffR;
@@ -828,8 +828,7 @@ function buildCueList(preserveSelection = true) {
     if (isMark) continueSymbol = '-';
 
     row.innerHTML = `
-      <div class="cue-enable-cell"><button type="button" class="cue-enable" title="${cue.disabled === true ? '已關閉 (GO 會跳過)，點一下打開' : '開著，點一下關閉 (不刪除，GO 會跳過)'}">${cue.disabled === true ? '' : '✓'}</button></div>
-      <div class="cue-status-icon"><span id="status-${cue.id}">⏸️</span></div>
+      <div class="cue-status-icon" title="${onOffTitle(cue)}"><span id="status-${cue.id}">⏸️</span></div>
       <div class="cue-number">${numStr}</div>
       <div><span class="cue-tag ${tagClass}">${typeLabel}</span></div>
       <div class="cue-time">${preStr}</div>
@@ -881,7 +880,7 @@ function buildCueList(preserveSelection = true) {
         stopRunningStateForEmergency();
 
         // 2. 待命游標移至該 Cue，並立刻無延遲播放指定 Cue
-        if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的圓點打開才能播'); return; }
+        if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的 ⏸️ 打開才能播'); return; }
         const rawIdx = flatCueList.indexOf(cue);
         const cueIdx = rawIdx === -1 ? -1 : resolveExecutableIndex(rawIdx);
         if (cueIdx !== -1) {
@@ -1054,11 +1053,8 @@ function updateCueRowUI(cue) {
   const noteEl = row.querySelector('.cue-note-tag');
   if (noteEl) noteEl.textContent = cue.note ? '📝 ' + cue.note : '';
   row.classList.toggle('cue-off', isCueOff(cue));
-  const enBtn = row.querySelector('.cue-enable');
-  if (enBtn) {
-    enBtn.textContent = cue.disabled === true ? '' : '✓';
-    enBtn.title = cue.disabled === true ? '已關閉 (GO 會跳過)，點一下打開' : '開著，點一下關閉 (不刪除，GO 會跳過)';
-  }
+  const stEl = row.querySelector('.cue-status-icon');
+  if (stEl) stEl.title = onOffTitle(cue);
 
   const targetEl = row.querySelector('.cue-target');
   if (targetEl) {
@@ -2064,6 +2060,7 @@ function executeCue(cue, forceImmediate = false) {
   if (delayMs > 0) pendingCues.add(cue.id);
   scheduleTimer(() => {
     pendingCues.delete(cue.id);
+    if (isCueOff(cue)) { clearRunningMark(cue); return; } // 等待中被關掉：就不出來
     runCueAction(cue, forceImmediate);
   }, delayMs);
 }
@@ -3934,10 +3931,18 @@ function toggleCueOff(cue) {
   const targets = (multiSelIds.size > 1 && multiSelIds.has(cue.id)) ? getSelectedCues() : [cue];
   const turnOff = cue.disabled !== true;
   targets.forEach(c => { if (turnOff) c.disabled = true; else delete c.disabled; });
-  buildCueList(true);
-  targets.forEach(c => { if (multiSelIds.has(c.id) && c._rowEl) c._rowEl.classList.add('multi-selected'); });
+  // 不重建清單 (播放中也不會干擾)：只更新這幾列和它們的子項
+  targets.forEach(c => (function walk(n) { updateCueRowUI(n); (n.children || []).forEach(walk); })(c));
+  // 待命剛好在關掉的 cue 上：往後找下一個能 GO 的
+  const sbCue = flatCueList[standbyIndex];
+  if (turnOff && sbCue && isCueOff(sbCue)) {
+    const nx = findGoIndex(standbyIndex);
+    if (nx < flatCueList.length) setStandbyIndex(nx);
+  }
+  updateInspector();
+  updateGoNote();
   const what = targets.length === 1 ? `「${cueShortLabel(targets[0])}」` : `${targets.length} 個 cue`;
-  showToast(turnOff ? `⏻ 已關閉 ${what}：留在清單上，GO 會跳過` : `✓ 已打開 ${what}`);
+  showToast(turnOff ? `⏸️ 已關閉 ${what}：留在清單上，GO 會跳過（正在播的不會被切掉）` : `▶️ 已打開 ${what}`);
 }
 
 const btnCueToggleOff = document.getElementById('btn-cue-toggle-off');
@@ -4176,7 +4181,11 @@ function startChildrenAt(group, T) {
     if (T < d) {
       markRunning(child);
       pendingCues.add(child.id);
-      scheduleTimer(() => { pendingCues.delete(child.id); runCueAction(child, false, 0); }, (d - T) * 1000);
+      scheduleTimer(() => {
+        pendingCues.delete(child.id);
+        if (isCueOff(child)) { clearRunningMark(child); return; }
+        runCueAction(child, false, 0);
+      }, (d - T) * 1000);
       return;
     }
     if (child.type === 'FadeCue' || child.type === 'StopCue') return;
@@ -4190,7 +4199,7 @@ function startChildrenAt(group, T) {
 
 async function playFromProgressBar(cue, frac) {
   if (!projectData || !cue) return;
-  if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的圓點打開才能播'); return; }
+  if (isCueOff(cue)) { showToast('這個 cue 已關閉，先按最前面的 ⏸️ 打開才能播'); return; }
   if (isMarkGroup(cue)) { showToast('標記群組不能跳著播，請點裡面 cue 的進度條'); return; }
   const len = await cueLengthOf(cue);
   let t = len > 0 ? frac * len : 0;
@@ -4217,7 +4226,7 @@ async function playFromProgressBar(cue, frac) {
 }
 
 function initRowExtras(row, cue) {
-  const en = row.querySelector('.cue-enable');
+  const en = row.querySelector('.cue-status-icon');
   if (en) {
     en.addEventListener('mousedown', e => e.stopPropagation());
     en.addEventListener('click', e => { e.stopPropagation(); toggleCueOff(cue); });
@@ -4258,4 +4267,19 @@ function spreadMediaUrl(url) {
   if (h !== 'localhost' && h !== '127.0.0.1') return url;
   const host = SPREAD_HOSTS[spreadSeq++ % SPREAD_HOSTS.length];
   return `${location.protocol}//${host}${location.port ? ':' + location.port : ''}${url}`;
+}
+
+
+function onOffTitle(cue) {
+  return isCueOff(cue)
+    ? '已關閉：GO 會跳過。點一下打開 (播放中也可以按)'
+    : '點一下關閉：留在清單上不刪除，GO 會跳過 (播放中也可以按)';
+}
+
+function clearRunningMark(c) {
+  if (c && c._rowEl) {
+    c._rowEl.classList.remove('running');
+    const statusIcon = document.getElementById(`status-${c.id}`);
+    if (statusIcon) statusIcon.textContent = '⏸️';
+  }
 }
