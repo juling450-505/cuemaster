@@ -1,12 +1,19 @@
 @echo off
-chcp 65001 > nul
-cls
+cd /d "%~dp0"
 echo ========================================================
-echo   Cue Master - 實境演練模擬器
-echo   (模擬舞監操作、舞台影像輸出、喇叭真實發聲)
+echo   Cue Master - Simulator
 echo ========================================================
 echo.
-echo [1] 正在開啟瀏覽器實境演練視窗...
+if not exist "node_modules\ws\package.json" goto nomodules
 start "" "http://localhost:8080/simulator"
-echo [2] 正在確保後台引擎運作中...
 node server.js
+pause
+goto end
+
+:nomodules
+echo [!] node_modules is missing or incomplete in this folder.
+echo     Run this file inside the cuemaster folder that has node_modules.
+echo.
+pause
+
+:end
